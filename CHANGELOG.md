@@ -18,10 +18,12 @@ First release under the name io-free-hosts. Up to 0.4.1 this crate was [pimalaya
 - Renamed the crate to `io-free-hosts` (lib `io_free_hosts`), starting again at 0.1.0.
 - Moved the hosts into their runtime submodule with a runtime suffix: `net::std::NetHostStd`, `fs::std::FsHostStd`, `process::std::ProcessHostStd`, `time::std::TimeHostStd`. `random::RandomHost` keeps its name.
 - Renamed `NetHost::adopt` to `NetHostStd::attach`.
-- Moved `ProxyError` to `proxy::error` and `TlsError` to `tls::error`.
+- Moved `TlsError` to `tls::error`.
+- **BREAKING**: `NetHostStd::new(tls)` and `NetHostStd::set_profile(profile, tls)` take no proxy: `NetConnect` always connects directly.
 
 ### Removed
 
+- **BREAKING**: Removed the `proxy` module (`Proxy`, `ProxyAuth`, `ProxyError`, the URL and environment parsing) and the io-proxy dependency. A host knows no proxy: an application tunnels through one by composing io-proxy's handshakes in its own connect coroutine (`NetConnect` to the proxy, the handshake, then `NetTlsUpgrade`).
 - Removed the blocking transport `stream::Stream`, its options and the `retry` module: they stay in pimalaya-stream 0.4.x.
 - Removed the per-request public methods of the filesystem host (`file_read`, `dir_create`, ...) and `RandomHost::bytes`: requests go through `FsHostStd::answer` and `RandomHost::answer_bytes`.
 - Removed `Rustls::alpn`: each handshake offers the ALPN list its request names.

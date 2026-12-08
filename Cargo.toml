@@ -7,7 +7,7 @@ rust-version = "1.92"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 categories = ["api-bindings", "network-programming"]
-keywords = ["io-free", "host", "tls", "proxy", "pimalaya"]
+keywords = ["io-free", "host", "tls", "coroutine", "pimalaya"]
 homepage = "https://pimalaya.org"
 documentation = "https://docs.rs/io-free-hosts/latest/io_free_hosts"
 repository = "https://github.com/pimalaya/io-free-hosts"
@@ -19,7 +19,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = ["std", "rustls-ring"]
 std = []
-net = ["dep:io-free", "dep:io-proxy", "dep:percent-encoding", "dep:secrecy", "dep:uds_windows", "dep:url", "native-tls?/alpn", "native-tls?/alpn-accept"]
+net = ["dep:io-free", "dep:uds_windows", "native-tls?/alpn", "native-tls?/alpn-accept"]
 fs = ["dep:io-free", "dep:same-file"]
 process = ["dep:io-free"]
 time = ["dep:io-free"]
@@ -39,11 +39,6 @@ name = "starttls"
 path = "examples/starttls.rs"
 required-features = ["std", "net"]
 
-[[example]]
-name = "proxy"
-path = "examples/proxy.rs"
-required-features = ["std", "net"]
-
 [dev-dependencies]
 env_logger = "0.11"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
@@ -52,14 +47,10 @@ tempfile = "3"
 [dependencies]
 getrandom = { version = "0.4", default-features = false, optional = true }
 io-free = { version = "0.1", default-features = false, optional = true }
-io-proxy = { version = "0.3", optional = true, default-features = false, features = ["socks5", "http", "std"] }
 log = { version = "0.4", default-features = false }
 native-tls = { version = "0.2", default-features = false, optional = true }
-percent-encoding = { version = "2", default-features = false, features = ["alloc"], optional = true }
 rustls = { version = "0.23.46", default-features = false, features = ["logging", "std", "tls12"], optional = true }
 rustls-platform-verifier = { version = "0.7", default-features = false, optional = true }
-secrecy = { version = "0.10", default-features = false, optional = true }
-url = { version = "2.2", default-features = false, optional = true }
 
 [target.'cfg(not(unix))'.dependencies]
 same-file = { version = "1", optional = true }
@@ -69,4 +60,3 @@ uds_windows = { version = "1", optional = true }
 
 [patch.crates-io]
 io-free = { git = "https://github.com/pimalaya/io-free", branch = "master" }
-io-proxy = { git = "https://github.com/pimalaya/io-proxy", branch = "coroutine-v2" }

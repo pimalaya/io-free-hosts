@@ -22,7 +22,7 @@ Every application on io-free answers its coroutines with these hosts, so a behav
 The hosts perform I/O, so the no_std layer checks of the org guide do not apply. The features run on two axes: the capabilities (`net`, `fs`, `process`, `time`, `random`) and the runtime (`std`). A host exists where a capability meets a runtime (`net::std::NetHostStd`); `random` needs none. A second runtime would add its own submodules next to `std`.
 
 ```sh
-cargo build --no-default-features --features net        # TLS and proxy settings, no host
+cargo build --no-default-features --features net        # TLS settings, no host
 cargo build --no-default-features --features std,fs     # the blocking filesystem host
 cargo build                                             # std and rustls-ring (default)
 cargo build --no-default-features --features std,rustls-aws

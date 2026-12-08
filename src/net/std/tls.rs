@@ -413,7 +413,6 @@ mod tests {
 
     use crate::{
         net::std::{NetHostStd, settings},
-        proxy::Proxy,
         tls::Tls,
     };
 
@@ -423,7 +422,7 @@ mod tests {
     #[test]
     fn the_handshakes_of_a_profile_share_one_rustls_configuration() {
         let profile = NetProfile::default();
-        let mut host = NetHostStd::new(Tls::default(), Proxy::None);
+        let mut host = NetHostStd::new(Tls::default());
 
         let settings_of = |host: &mut NetHostStd, alpn: &str| {
             let settings = settings(&mut host.profiles, profile).unwrap();
@@ -437,7 +436,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &other));
         assert_eq!(other.alpn_protocols, [b"smtp".to_vec()]);
 
-        host.set_profile(profile, Tls::default(), Proxy::None);
+        host.set_profile(profile, Tls::default());
         let reset = settings_of(&mut host, "imap");
         assert!(!Arc::ptr_eq(&first, &reset));
     }

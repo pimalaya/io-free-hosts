@@ -20,7 +20,6 @@ This crate was named pimalaya-stream up to 0.4.x, which stays on crates.io with 
 ## Features
 
 - **Network** (`net`): `NetHostStd` connects TCP and Unix-domain streams, reads and writes them, secures them with TLS as a client or a server, and binds UDP sockets.
-- **Proxy** (`net`): connections tunnel through SOCKS5 or HTTP `CONNECT`, read from the proxy variables of the environment by default.
 - **TLS**: Rustls (`rustls-ring`, `rustls-aws`) or Native TLS (`native-tls`), with mutual TLS and a pinned server certificate.
 - **Filesystem** (`fs`): `FsHostStd` answers file and directory requests, and holds files open for their locks.
 - **Process** (`process`): `ProcessHostStd` runs programs.
@@ -28,6 +27,8 @@ This crate was named pimalaya-stream up to 0.4.x, which stays on crates.io with 
 - **Random** (`random`): `RandomHost` draws random bytes from the operating system.
 
 The hosts above are blocking, under the `std` runtime feature, which the default (`std` and `rustls-ring`) turns on.
+
+A host knows no proxy: an application tunnels through one by composing the handshakes of [io-proxy](https://github.com/pimalaya/io-proxy) in its own connect coroutine.
 
 > [!TIP]
 > io-free-hosts is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate each capability, runtime and TLS provider. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/io-free-hosts/latest/features).

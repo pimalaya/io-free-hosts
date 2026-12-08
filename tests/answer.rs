@@ -25,7 +25,7 @@ use io_free::{
     pump::{Pump, PumpState},
     vocab,
 };
-use io_free_hosts::{net::std::NetHostStd, proxy::Proxy, tls::Tls};
+use io_free_hosts::{net::std::NetHostStd, tls::Tls};
 
 vocab! {
     App, AppYield, AppOutput {
@@ -79,7 +79,7 @@ async fn echo(io: Io<App>, port: u16) -> Result<(Handle, Vec<u8>), NetError> {
 #[test]
 fn every_request_of_the_group_is_answered() {
     let port = serve();
-    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default());
     let mut buffers = ReadBuffers::new(64, 1024);
 
     let coroutine = pin!(echo(Io::new(), port));
@@ -126,7 +126,7 @@ fn a_read_asking_none_is_answered_under_the_read_deadline() {
     let (done, wait) = mpsc::channel();
 
     thread::spawn(move || {
-        let mut host = NetHostStd::new(Tls::default(), Proxy::None);
+        let mut host = NetHostStd::new(Tls::default());
         host.set_read_timeout(Some(Duration::from_millis(100)));
         let mut buffers = ReadBuffers::new(64, 1024);
 

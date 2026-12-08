@@ -15,7 +15,6 @@ use io_free::net::{
 };
 use io_free_hosts::{
     net::std::NetHostStd,
-    proxy::Proxy,
     tls::{Tls, TlsClient, TlsProvider, TlsServer},
 };
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
@@ -127,7 +126,7 @@ fn connect(pki: &Pki, client: bool, port: u16) -> (NetHostStd, Handle) {
         ..Default::default()
     };
 
-    let mut host = NetHostStd::new(tls, Proxy::None);
+    let mut host = NetHostStd::new(tls);
     let endpoint = NetEndpoint::Tls {
         host: "localhost".into(),
         port,

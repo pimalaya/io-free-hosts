@@ -1,12 +1,15 @@
 //! # Net std connect
 //!
-//! The streams [`NetHostStd`] opens: TCP through the proxy of a profile,
-//! secured at once for a TLS endpoint, or Unix-domain; and the TCP streams
-//! an application attaches.
+//! The streams [`NetHostStd`] opens: TCP, secured at once for a TLS
+//! endpoint, or Unix-domain; and the TCP streams an application attaches.
 
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::{io, net::TcpStream};
+use std::{
+    io,
+    net::{Ipv6Addr, TcpStream, ToSocketAddrs},
+    time::Duration,
+};
 
 use io_free::net::{
     Handle, NetError,
@@ -16,14 +19,11 @@ use log::{debug, trace};
 #[cfg(windows)]
 use uds_windows::UnixStream;
 
-use crate::{
-    net::std::{
-        NetHostStd, NetStream, settings,
-        socket::{NetRawSocket, NetSocket, socket_timeout},
-        tls::secure,
-        transport::NetTransport,
-    },
-    proxy::error::ProxyError,
+use crate::net::std::{
+    NetHostStd, NetStream, settings,
+    socket::{NetRawSocket, NetSocket, is_timeout, socket_timeout},
+    tls::secure,
+    transport::NetTransport,
 };
 
 impl NetHostStd {
@@ -31,7 +31,7 @@ impl NetHostStd {
     /// handshake for a TLS endpoint.
     ///
     /// Handles count from 0. An unknown profile fails before any socket
-    /// opens.
+    /// opens. An IPv6 literal is taken with or without brackets.
     pub fn connect(
         &mut self,
         endpoint: NetEndpoint,
@@ -39,8 +39,8 @@ impl NetHostStd {
     ) -> Result<Handle, NetError> {
         let settings = settings(&mut self.profiles, profile)?;
         let timeout = self.connect_timeout.map(socket_timeout);
-        let connect_failed = |err: ProxyError| match timeout {
-            Some(_) if err.timed_out() => NetError::TimedOut,
+        let connect_failed = |err: io::Error| match timeout {
+            Some(_) if is_timeout(&err) => NetError::TimedOut,
             _ => NetError::failed(err),
         };
 
@@ -50,8 +50,7 @@ impl NetHostStd {
                 trace!("host: {host}");
                 trace!("port: {port}");
 
-                let tcp = settings.proxy.connect_within(&host, port, timeout);
-                let tcp = tcp.map_err(connect_failed)?;
+                let tcp = tcp_connect(&host, port, timeout).map_err(connect_failed)?;
                 let socket = NetSocket::opened(tcp, timeout).map_err(NetError::failed)?;
                 (NetTransport::Plain(socket), host)
             }
@@ -60,8 +59,7 @@ impl NetHostStd {
                 trace!("host: {host}");
                 trace!("port: {port}");
 
-                let tcp = settings.proxy.connect_within(&host, port, timeout);
-                let tcp = tcp.map_err(connect_failed)?;
+                let tcp = tcp_connect(&host, port, timeout).map_err(connect_failed)?;
                 let socket = NetSocket::opened(tcp, timeout).map_err(NetError::failed)?;
                 (secure(settings, socket, &host, alpn, timeout)?, host)
             }
@@ -103,4 +101,35 @@ impl NetHostStd {
 
         handle
     }
+}
+
+/// Connects to `host:port`, each resolved address waiting `timeout` at
+/// most, the last failure answering when none connects.
+fn tcp_connect(host: &str, port: u16, timeout: Option<Duration>) -> io::Result<TcpStream> {
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'));
+
+    let host = match literal {
+        Some(ip) if ip.parse::<Ipv6Addr>().is_ok() => ip,
+        _ => host,
+    };
+
+    let Some(timeout) = timeout else {
+        return TcpStream::connect((host, port));
+    };
+
+    let mut last = None;
+
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(tcp) => return Ok(tcp),
+            Err(err) => last = Some(err),
+        }
+    }
+
+    Err(last.unwrap_or_else(|| {
+        let err = "Could not resolve to any address";
+        io::Error::new(io::ErrorKind::InvalidInput, err)
+    }))
 }

@@ -33,7 +33,6 @@ use crate::{
         tls::NetAccept,
         transport::NetTransport,
     },
-    proxy::Proxy,
     tls::Tls,
 };
 
@@ -56,9 +55,8 @@ pub struct NetHostStd {
 }
 
 impl NetHostStd {
-    /// Creates a host whose profile 0 connects through `proxy` and secures
-    /// its streams with `tls`.
-    pub fn new(tls: Tls, proxy: Proxy) -> Self {
+    /// Creates a host whose profile 0 secures its streams with `tls`.
+    pub fn new(tls: Tls) -> Self {
         let mut host = Self {
             profiles: BTreeMap::new(),
             accept: None,
@@ -70,12 +68,12 @@ impl NetHostStd {
             read_timeout: None,
         };
 
-        host.set_profile(NetProfile::default(), tls, proxy);
+        host.set_profile(NetProfile::default(), tls);
         host
     }
 
     /// Bounds each socket operation of opening a stream: the TCP connect to
-    /// each resolved address, the proxy and the TLS handshakes.
+    /// each resolved address and the TLS handshake.
     ///
     /// `None`, the default, waits for ever. The name resolution and the
     /// Unix-domain connect are never bounded: std offers no timeout there.
@@ -100,14 +98,13 @@ impl NetHostStd {
         self.read_timeout = timeout;
     }
 
-    /// Sets the TLS and the proxy of `profile`.
+    /// Sets the TLS of `profile`.
     ///
     /// Open streams keep their profile. Under rustls the certificate files
     /// are read once per profile and ALPN list, again only after this.
-    pub fn set_profile(&mut self, profile: NetProfile, tls: Tls, proxy: Proxy) {
+    pub fn set_profile(&mut self, profile: NetProfile, tls: Tls) {
         let settings = NetSettings {
             tls,
-            proxy,
             #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
             rustls: BTreeMap::new(),
         };
@@ -236,9 +233,9 @@ impl NetHostStd {
 }
 
 impl Default for NetHostStd {
-    /// A host whose profile 0 takes the default TLS and proxy.
+    /// A host whose profile 0 takes the default TLS.
     fn default() -> Self {
-        Self::new(Tls::default(), Proxy::default())
+        Self::new(Tls::default())
     }
 }
 
@@ -255,7 +252,6 @@ struct NetSettings {
         expect(dead_code)
     )]
     tls: Tls,
-    proxy: Proxy,
     #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
     rustls: BTreeMap<Vec<String>, Arc<rustls::ClientConfig>>,
 }
@@ -296,7 +292,6 @@ mod tests {
             socket::{NetRawSocket, NetSocket, NetSocketWait},
             transport::NetTransport,
         },
-        proxy::Proxy,
         tls::Tls,
     };
 
@@ -321,7 +316,7 @@ mod tests {
     /// the bytes it read, and fails its next request.
     #[test]
     fn a_failed_restore_keeps_the_bytes_read() {
-        let mut host = NetHostStd::new(Tls::default(), Proxy::None);
+        let mut host = NetHostStd::new(Tls::default());
         let mut peer = plain_pair(&mut host);
         peer.write_all(b"hello").unwrap();
 
@@ -392,7 +387,7 @@ mod tests {
             .unwrap();
 
         let socket = NetSocket::new(NetRawSocket::Tcp(socket));
-        let mut host = NetHostStd::new(Tls::default(), Proxy::None);
+        let mut host = NetHostStd::new(Tls::default());
         host.set_write_timeout(Some(Duration::from_millis(100)));
         host.streams.push(NetStream {
             handle: Handle(0),
