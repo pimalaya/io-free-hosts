@@ -474,9 +474,29 @@ version = "0.1.0"
 source = "git+https://github.com/pimalaya/io-free?branch=master#3732c52142d762ae8ab108b8310961d4339f1672"
 
 [[package]]
+name = "io-free-hosts"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "getrandom 0.4.3",
+ "io-free",
+ "io-proxy",
+ "log",
+ "native-tls",
+ "percent-encoding",
+ "rcgen",
+ "rustls",
+ "rustls-platform-verifier",
+ "same-file",
+ "secrecy",
+ "tempfile",
+ "uds_windows",
+ "url",
+]
+
+[[package]]
 name = "io-proxy"
 version = "0.3.0"
-source = "git+https://github.com/pimalaya/io-proxy?branch=coroutine-v2#1bd85bbe44e254e574bb442ab381f50037ebbd28"
 dependencies = [
  "base64-codec",
  "io-free",
@@ -785,27 +805,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "pimalaya-stream"
-version = "0.4.1"
-dependencies = [
- "env_logger",
- "getrandom 0.4.3",
- "io-free",
- "io-proxy",
- "log",
- "native-tls",
- "percent-encoding",
- "rcgen",
- "rustls",
- "rustls-platform-verifier",
- "same-file",
- "secrecy",
- "tempfile",
- "uds_windows",
- "url",
-]
 
 [[package]]
 name = "pkg-config"

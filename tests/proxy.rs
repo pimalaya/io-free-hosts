@@ -4,7 +4,7 @@
 //! against a fake proxy on loopback: the target it is asked for, and a
 //! stream ending mid-handshake.
 
-#![cfg(feature = "net")]
+#![cfg(all(feature = "net", feature = "std"))]
 
 use std::{
     error::Error,
@@ -14,11 +14,11 @@ use std::{
     time::Duration,
 };
 
+use io_free_hosts::proxy::{Proxy, error::ProxyError};
 use io_proxy::{
     client::ProxyClientError, http::connect::HttpConnectError,
     socks::v5::connect::Socks5ConnectError,
 };
-use pimalaya_stream::proxy::{Proxy, ProxyError};
 use secrecy::ExposeSecret;
 
 /// The message of `err` followed by those of its sources, each after a

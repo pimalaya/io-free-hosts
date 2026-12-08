@@ -1,8 +1,8 @@
-//! # Transport
+//! # Net std transport
 //!
-//! A stream of [`NetHost`](crate::net::NetHost) as its requests see it: a
-//! [socket](crate::net::socket) plain or secured, read and written under
-//! the wait each request takes.
+//! A stream of [`NetHostStd`](crate::net::std::NetHostStd) as its requests
+//! see it: a socket, plain or secured, read and written under the wait each
+//! request takes.
 
 use std::{
     io::{self, Read, Write},
@@ -11,7 +11,7 @@ use std::{
 
 use log::debug;
 
-use crate::net::socket::{NetSocket, NetSocketWait};
+use crate::net::std::socket::{NetSocket, NetSocketWait};
 
 /// A socket, plain or secured.
 #[derive(Debug)]
@@ -21,16 +21,14 @@ pub(super) enum NetTransport {
     Rustls(NetSocket, Box<rustls::Connection>),
     #[cfg(feature = "native-tls")]
     NativeTls(native_tls::TlsStream<NetSocket>),
-    /// Left behind by a failed handshake, which consumed the socket, by a
-    /// write timing out, or by a zero-timeout read whose socket could not
-    /// be put back to blocking, which dropped it.
+    /// Left by a failed handshake, a write timing out, or a socket that
+    /// could not be put back to blocking.
     Broken,
 }
 
 impl NetTransport {
     /// Reads into `buf`, waiting `wait` on the socket; what a TLS session
-    /// sends while reading waits `write_timeout` at most, a write failing
-    /// there dropping a rustls stream.
+    /// sends meanwhile waits `write_timeout` at most.
     #[cfg_attr(
         not(any(
             feature = "rustls-aws",
@@ -123,9 +121,8 @@ impl NetTransport {
         }
     }
 
-    /// Reads what is already there, waiting for none: the plaintext a
-    /// TLS session holds, else the socket read without blocking, finding
-    /// nothing failing with [`io::ErrorKind::WouldBlock`].
+    /// Reads what is already there without blocking, nothing failing as
+    /// [`io::ErrorKind::WouldBlock`].
     pub(super) fn read_now(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.set_nonblocking(true)?;
         let read = self.read(buf, NetSocketWait::Never, None);
@@ -133,11 +130,8 @@ impl NetTransport {
         self.restored(read, restored)
     }
 
-    /// The answer of a read run without blocking, the socket put back to
-    /// blocking right after: `answer` as it came, bytes or error, the
-    /// restore failing or not. A socket that could not be put back is
-    /// dropped, so the stream's next request fails instead of running in
-    /// the wrong mode.
+    /// Gives `answer` of a non-blocking read as it came, dropping the
+    /// stream when its socket could not be put back to blocking.
     pub(super) fn restored<T>(
         &mut self,
         answer: io::Result<T>,
@@ -163,8 +157,8 @@ impl NetTransport {
     }
 }
 
-/// Why [`rustls_read`] failed: its read, or a write the session made
-/// while reading, after which the stream cannot be trusted.
+/// Why [`rustls_read`] failed: its read, or a write made while reading,
+/// after which the stream cannot be trusted.
 #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
 enum RustlsReadError {
     Read(io::Error),
@@ -172,14 +166,11 @@ enum RustlsReadError {
 }
 
 /// Reads plaintext out of `session`, feeding it ciphertext from `socket`
-/// until some comes out, every socket read sharing `wait`. A clean close
-/// of the session reads 0.
+/// under `wait`; a clean close reads 0.
 ///
-/// What the session sends meanwhile (an alert refusing a TLS 1.2
-/// renegotiation; rustls holds a key update back for the next write) is
-/// written under `write_timeout`; with none, or when the read waits for
-/// none, a socket not ready keeps it for the next write instead of
-/// failing.
+/// What the session sends meanwhile (an alert refusing a renegotiation) is
+/// written under `write_timeout`; without a deadline, a socket not ready
+/// keeps it for the next write.
 #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
 fn rustls_read(
     session: &mut rustls::Connection,
@@ -219,8 +210,7 @@ fn rustls_read(
     }
 }
 
-/// Writes what `session` holds for the peer, each socket write waiting
-/// `wait` anew.
+/// Writes what `session` holds for the peer, each write waiting `wait`.
 #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
 fn rustls_flush(
     session: &mut rustls::Connection,

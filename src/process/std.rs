@@ -1,10 +1,6 @@
-//! # Process
+//! # Process std
 //!
-//! The blocking std answer to io-free's program runs.
-//!
-//! A coroutine needing a program run (a secret command, a sendmail) asks
-//! [`ProcessExec`] and the application answers it. [`ProcessHost`] is
-//! that answer for a blocking std application.
+//! [`ProcessHostStd`], the blocking host of io-free's [`ProcessExec`].
 //!
 //! [`ProcessExec`]: io_free::process::ProcessExec
 
@@ -18,18 +14,17 @@ use log::{debug, trace};
 
 /// Runs the programs an application's coroutines ask for.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ProcessHost {
-    /// Lends the terminal to a program given no input, when there is
-    /// one, so that it can prompt; otherwise it reads nothing.
+pub struct ProcessHostStd {
+    /// Lends the terminal, when there is one, to a program given no input,
+    /// so that it can prompt.
     pub terminal: bool,
 }
 
-impl ProcessHost {
-    /// Runs `command` to its end.
+impl ProcessHostStd {
+    /// Runs `command` to its end, its input piped.
     ///
-    /// A program given input reads it from a pipe. One failing to start
-    /// is reported with no exit code and the reason on its standard
-    /// error.
+    /// A program failing to start gives no exit code and the reason on its
+    /// standard error.
     pub fn exec(&self, command: ProcessCommand) -> ProcessOutput {
         let Some((program, args)) = command.argv.split_first() else {
             return failed("Empty command");

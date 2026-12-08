@@ -1,10 +1,10 @@
 //! # Time
 //!
-//! `TimeHost`: a monotonic clock from the host's creation, sleeps run to
+//! `TimeHostStd`: a monotonic clock from the host's creation, sleeps run to
 //! their end or interrupted by a flag raised from another thread, and a
 //! coroutine answered through `answer_now` and `answer_sleep`.
 
-#![cfg(feature = "time")]
+#![cfg(all(feature = "time", feature = "std"))]
 
 use std::{
     pin::pin,
@@ -23,7 +23,7 @@ use io_free::{
     time::{TimeInterrupted, TimeNow, TimeSleep},
     vocab,
 };
-use pimalaya_stream::time::TimeHost;
+use io_free_hosts::time::std::TimeHostStd;
 
 vocab! {
     App, AppYield, AppOutput {
@@ -34,7 +34,7 @@ vocab! {
 
 #[test]
 fn the_clock_starts_with_the_host_and_never_goes_back() {
-    let host = TimeHost::new();
+    let host = TimeHostStd::new();
     let first = host.now();
     assert!(first < Duration::from_secs(1));
 
@@ -45,7 +45,7 @@ fn the_clock_starts_with_the_host_and_never_goes_back() {
 
 #[test]
 fn a_plain_sleep_runs_to_its_end() {
-    let host = TimeHost::default();
+    let host = TimeHostStd::default();
     let start = Instant::now();
 
     host.sleep(Duration::from_millis(30)).unwrap();
@@ -57,7 +57,7 @@ fn a_plain_sleep_runs_to_its_end() {
 #[test]
 fn a_sleep_is_interrupted_by_its_flag() {
     let flag = Arc::new(AtomicBool::new(false));
-    let host = TimeHost::interruptible(flag.clone(), Duration::from_millis(5));
+    let host = TimeHostStd::interruptible(flag.clone(), Duration::from_millis(5));
 
     host.sleep(Duration::from_millis(10)).unwrap();
 
@@ -80,7 +80,7 @@ fn a_sleep_is_interrupted_by_its_flag() {
 #[test]
 fn a_zero_poll_still_sleeps_in_steps() {
     let flag = Arc::new(AtomicBool::new(false));
-    let host = TimeHost::interruptible(flag, Duration::ZERO);
+    let host = TimeHostStd::interruptible(flag, Duration::ZERO);
     let start = Instant::now();
 
     host.sleep(Duration::from_millis(15)).unwrap();
@@ -95,7 +95,7 @@ fn a_zero_poll_still_sleeps_in_steps() {
 #[test]
 fn an_interruptible_sleep_keeps_to_its_deadline() {
     let flag = Arc::new(AtomicBool::new(false));
-    let host = TimeHost::interruptible(flag, Duration::from_millis(1));
+    let host = TimeHostStd::interruptible(flag, Duration::from_millis(1));
     let start = Instant::now();
 
     host.sleep(Duration::from_secs(2)).unwrap();
@@ -107,7 +107,7 @@ fn an_interruptible_sleep_keeps_to_its_deadline() {
 
 #[test]
 fn a_coroutine_is_answered_by_the_host() {
-    let host = TimeHost::new();
+    let host = TimeHostStd::new();
 
     let coroutine = async {
         let io = Io::<App>::new();

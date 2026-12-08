@@ -6,7 +6,7 @@ status: current
 
 # Proxy
 
-How a connection reaches its target: directly, through a SOCKS5 proxy, through an HTTP `CONNECT` proxy, or through whatever the environment names. Every transport funnels through the same connect, so proxy support is uniform across IMAP, SMTP, HTTP and any protocol added later.
+How a connection reaches its target: directly, through a SOCKS5 proxy, through an HTTP `CONNECT` proxy, or through whatever the environment names. `Proxy` and its URL parsing are settings, under `net`; the connect through it is a runtime's (`Proxy::connect` under `std`), which every stream of `NetHostStd` goes through, so proxy support is uniform across protocols.
 
 ### Requirement: Tunnels only
 
@@ -135,12 +135,12 @@ A proxy handshake SHALL consume nothing past the proxy's reply: the bytes the pr
 
 #### Scenario: A greeting in the segment of the reply
 - GIVEN an HTTP or SOCKS5 proxy writing its success reply and the target's greeting in one write
-- WHEN `NetHost` connects through it and reads the stream
+- WHEN `NetHostStd` connects through it and reads the stream
 - THEN the read gets the greeting
 
 ### Requirement: Errors
 
-Parsing, resolving and connecting through a proxy SHALL fail with `ProxyError`, a type of this crate written by hand, one variant per cause, the error it wraps as its `source`. The message an error shows in this spec is its own followed by those of its sources, each after a colon: ``invalid all_proxy: unsupported proxy scheme `htp` in htp://proxy.corp:3128`` is the variable's error, whose source is the URL's. A handshake failing SHALL be `Socks5Handshake` or `HttpHandshake`, holding io-proxy's `ProxyClientError` whole.
+Parsing, resolving and connecting through a proxy SHALL fail with `proxy::error::ProxyError`, a type of this crate written by hand, one variant per cause, the error it wraps as its `source`. The message an error shows in this spec is its own followed by those of its sources, each after a colon: ``invalid all_proxy: unsupported proxy scheme `htp` in htp://proxy.corp:3128`` is the variable's error, whose source is the URL's. A handshake failing SHALL be `Socks5Handshake` or `HttpHandshake`, holding io-proxy's `ProxyClientError` whole.
 
 #### Scenario: A SOCKS5 proxy closing mid-handshake
 - GIVEN a SOCKS5 proxy ending the stream before its reply is whole

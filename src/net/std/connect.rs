@@ -1,8 +1,8 @@
-//! # Net connect
+//! # Net std connect
 //!
-//! The streams [`NetHost`] opens: TCP through the [proxy](crate::proxy) of
-//! a profile, secured at once for a TLS endpoint, or Unix-domain; and the
-//! TCP streams a server application accepted and hands over.
+//! The streams [`NetHostStd`] opens: TCP through the proxy of a profile,
+//! secured at once for a TLS endpoint, or Unix-domain; and the TCP streams
+//! an application attaches.
 
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -17,24 +17,21 @@ use log::{debug, trace};
 use uds_windows::UnixStream;
 
 use crate::{
-    net::{
-        NetHost, NetStream, settings,
+    net::std::{
+        NetHostStd, NetStream, settings,
         socket::{NetRawSocket, NetSocket, socket_timeout},
         tls::secure,
         transport::NetTransport,
     },
-    proxy::ProxyError,
+    proxy::error::ProxyError,
 };
 
-impl NetHost {
-    /// Opens a stream with the settings of `profile`, running the
-    /// handshake first when the endpoint is TLS.
+impl NetHostStd {
+    /// Opens a stream with the settings of `profile`, running the TLS
+    /// handshake for a TLS endpoint.
     ///
-    /// Fails before opening any socket when the host holds no such
-    /// profile. Handles count from 0, so the first stream of a host is the
-    /// one a single-stream client names with its constant handle. The
-    /// connect timeout bounds the connect, the proxy and the handshake
-    /// ([`NetHost::set_connect_timeout`]).
+    /// Handles count from 0. An unknown profile fails before any socket
+    /// opens.
     pub fn connect(
         &mut self,
         endpoint: NetEndpoint,
@@ -78,24 +75,23 @@ impl NetHost {
             }
         };
 
-        Ok(self.insert(transport, host, profile))
+        Ok(self.store(transport, host, profile))
     }
 
-    /// Takes in a TCP stream the application opened, a server's accepted
-    /// connection, and gives it a handle for its coroutine to read, write
-    /// and accept TLS on ([`NetHost::tls_accept`]).
+    /// Gives a handle to a TCP stream the application opened, such as a
+    /// server's accepted connection.
     ///
-    /// The stream keeps the timeouts it carries until a request asks
-    /// others. It names no host, so it cannot be upgraded as a client.
-    pub fn adopt(&mut self, tcp: TcpStream) -> io::Result<Handle> {
-        let socket = NetSocket::adopted(tcp)?;
+    /// The stream keeps its timeouts until a request asks others. It names
+    /// no host, so only [`Self::tls_accept`] can secure it.
+    pub fn attach(&mut self, tcp: TcpStream) -> io::Result<Handle> {
+        let socket = NetSocket::attached(tcp)?;
         let transport = NetTransport::Plain(socket);
 
-        Ok(self.insert(transport, String::new(), NetProfile::default()))
+        Ok(self.store(transport, String::new(), NetProfile::default()))
     }
 
     /// Keeps `transport` behind the next handle.
-    fn insert(&mut self, transport: NetTransport, host: String, profile: NetProfile) -> Handle {
+    fn store(&mut self, transport: NetTransport, host: String, profile: NetProfile) -> Handle {
         let handle = self.handle();
 
         self.streams.push(NetStream {

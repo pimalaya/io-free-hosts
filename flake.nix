@@ -1,5 +1,5 @@
 {
-  description = "Blocking stream and TLS utils for Pimalaya";
+  description = "Hosts for io-free coroutines";
 
   inputs = {
     nixpkgs = {

@@ -6,7 +6,7 @@
 //!
 //! The certificates are generated per run, a throwaway CA signing a leaf
 //! for `localhost`; the CA is the client's extra trust anchor.
-#![cfg(all(feature = "net", feature = "rustls-ring"))]
+#![cfg(all(feature = "std", feature = "rustls-ring"))]
 
 use std::{
     env, fs,
@@ -22,8 +22,8 @@ use io_free::net::{
     Handle, NetError,
     connect::{NetEndpoint, NetProfile},
 };
-use pimalaya_stream::{
-    net::NetHost,
+use io_free_hosts::{
+    net::std::NetHostStd,
     proxy::Proxy,
     tls::{Tls, TlsAccept, TlsProvider, TlsServer},
 };
@@ -76,7 +76,7 @@ impl Drop for Pki {
 fn pki(name: &str) -> Pki {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let dir = env::temp_dir().join(format!("pimalaya-stream-net-{name}-{}", std::process::id()));
+    let dir = env::temp_dir().join(format!("io-free-hosts-net-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
 
     let ca_key = KeyPair::generate().unwrap();
@@ -84,7 +84,7 @@ fn pki(name: &str) -> Pki {
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params
         .distinguished_name
-        .push(DnType::CommonName, "pimalaya-stream test CA");
+        .push(DnType::CommonName, "io-free-hosts test CA");
     let ca_cert = ca_params.self_signed(&ca_key).unwrap();
     let issuer = Issuer::new(ca_params, ca_key);
 
@@ -156,7 +156,7 @@ fn serve(pki: &Pki, starttls: bool) -> u16 {
     port
 }
 
-fn host(pki: &Pki, provider: TlsProvider) -> NetHost {
+fn host(pki: &Pki, provider: TlsProvider) -> NetHostStd {
     let tls = Tls {
         provider: Some(provider),
         server: Some(TlsServer {
@@ -165,11 +165,11 @@ fn host(pki: &Pki, provider: TlsProvider) -> NetHost {
         ..Default::default()
     };
 
-    NetHost::new(tls, Proxy::None)
+    NetHostStd::new(tls, Proxy::None)
 }
 
 /// Reads until a line ends, the way a protocol coroutine reads a reply.
-fn read_line(host: &mut NetHost, handle: Handle) -> String {
+fn read_line(host: &mut NetHostStd, handle: Handle) -> String {
     let mut line = Vec::new();
     let mut buf = [0u8; 64];
 
@@ -242,7 +242,7 @@ fn an_upgrade_naming_another_host_is_refused() {
 fn a_silent_peer_times_the_read_out() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
 
     let endpoint = NetEndpoint::Tcp {
         host: "127.0.0.1".into(),
@@ -264,7 +264,7 @@ fn a_silent_peer_times_the_read_out() {
 
 #[test]
 fn two_reads_asking_different_timeouts_each_honour_their_own() {
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
     let (handle, _peer) = plain_pair(&mut host);
 
     let short = Duration::from_millis(50);
@@ -285,7 +285,7 @@ fn two_reads_asking_different_timeouts_each_honour_their_own() {
 
 #[test]
 fn a_read_asking_none_after_one_asking_a_timeout_waits_for_late_bytes() {
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
     let (handle, mut peer) = plain_pair(&mut host);
 
     let read = host.read(handle, &mut [0u8; 8], Some(Duration::from_millis(50)));
@@ -303,7 +303,7 @@ fn a_read_asking_none_after_one_asking_a_timeout_waits_for_late_bytes() {
 
 #[test]
 fn an_unknown_handle_is_refused() {
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
 
     assert!(host.write(Handle(7), b"x").is_err());
     assert!(host.read(Handle(7), &mut [0u8; 1], None).is_err());
@@ -311,7 +311,7 @@ fn an_unknown_handle_is_refused() {
 
 /// A host whose profile 0 trusts the system roots alone and whose profile
 /// 1 trusts the run's CA.
-fn two_profiles(pki: &Pki) -> NetHost {
+fn two_profiles(pki: &Pki) -> NetHostStd {
     let system = Tls {
         provider: Some(TlsProvider::Rustls),
         ..Default::default()
@@ -324,7 +324,7 @@ fn two_profiles(pki: &Pki) -> NetHost {
         ..Default::default()
     };
 
-    let mut host = NetHost::new(system, Proxy::None);
+    let mut host = NetHostStd::new(system, Proxy::None);
     host.set_profile(NetProfile(1), private, Proxy::None);
     host
 }
@@ -352,7 +352,7 @@ fn each_profile_connects_with_its_own_trust() {
 fn an_upgrade_takes_the_tls_of_its_streams_profile() {
     let pki = pki("profiles-starttls");
     let mut host = two_profiles(&pki);
-    let starttls = |host: &mut NetHost, profile| {
+    let starttls = |host: &mut NetHostStd, profile| {
         let endpoint = NetEndpoint::Tcp {
             host: "localhost".into(),
             port: serve(&pki, true),
@@ -371,7 +371,7 @@ fn an_upgrade_takes_the_tls_of_its_streams_profile() {
 fn an_unknown_profile_is_refused_before_connecting() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
 
     let endpoint = NetEndpoint::Tcp {
         host: "127.0.0.1".into(),
@@ -408,7 +408,7 @@ fn native_tls_secures_the_same_way() {
 
 /// Reads the idle `handle` [`NET_ZERO_READS`] times with a zero timeout,
 /// each timing out; gives how long they took.
-fn zero_reads(host: &mut NetHost, handle: Handle) -> Duration {
+fn zero_reads(host: &mut NetHostStd, handle: Handle) -> Duration {
     let start = Instant::now();
 
     for _ in 0..NET_ZERO_READS {
@@ -420,7 +420,7 @@ fn zero_reads(host: &mut NetHost, handle: Handle) -> Duration {
 }
 
 /// A plain stream to a loopback peer, with the peer's end.
-fn plain_pair(host: &mut NetHost) -> (Handle, std::net::TcpStream) {
+fn plain_pair(host: &mut NetHostStd) -> (Handle, std::net::TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
 
@@ -435,7 +435,7 @@ fn plain_pair(host: &mut NetHost) -> (Handle, std::net::TcpStream) {
 
 #[test]
 fn a_zero_timeout_read_of_an_idle_stream_times_out_at_once() {
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
     let (handle, _peer) = plain_pair(&mut host);
 
     let elapsed = zero_reads(&mut host, handle);
@@ -444,7 +444,7 @@ fn a_zero_timeout_read_of_an_idle_stream_times_out_at_once() {
 
 #[test]
 fn a_zero_timeout_read_takes_what_is_there_then_blocks_again() {
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
     let (handle, mut peer) = plain_pair(&mut host);
 
     peer.write_all(b"hi").unwrap();
@@ -490,7 +490,7 @@ fn a_zero_timeout_read_of_an_idle_tls_stream_times_out_at_once() {
 }
 
 /// A host whose connects and writes take [`NET_DEADLINE`] at most.
-fn bounded(mut host: NetHost) -> NetHost {
+fn bounded(mut host: NetHostStd) -> NetHostStd {
     host.set_connect_timeout(Some(NET_DEADLINE));
     host.set_write_timeout(Some(NET_DEADLINE));
     host
@@ -554,7 +554,7 @@ fn a_silent_tls_server_fails_the_connect_within_the_deadline() {
             provider: Some(TlsProvider::Rustls),
             ..Default::default()
         };
-        let mut host = bounded(NetHost::new(tls, Proxy::None));
+        let mut host = bounded(NetHostStd::new(tls, Proxy::None));
         host.connect(tls_endpoint(port), NetProfile::default())
     });
 
@@ -574,7 +574,7 @@ fn a_silent_tls_server_fails_the_native_tls_connect_within_the_deadline() {
             provider: Some(TlsProvider::NativeTls),
             ..Default::default()
         };
-        let mut host = bounded(NetHost::new(tls, Proxy::None));
+        let mut host = bounded(NetHostStd::new(tls, Proxy::None));
         host.connect(tls_endpoint(port), NetProfile::default())
     });
 
@@ -593,7 +593,7 @@ fn a_starttls_upgrade_against_a_silent_peer_fails_within_the_deadline() {
             provider: Some(TlsProvider::Rustls),
             ..Default::default()
         };
-        let mut host = bounded(NetHost::new(tls, Proxy::None));
+        let mut host = bounded(NetHostStd::new(tls, Proxy::None));
         let endpoint = NetEndpoint::Tcp {
             host: "localhost".into(),
             port,
@@ -617,7 +617,7 @@ fn a_silent_socks5_proxy_fails_the_connect_within_the_deadline() {
             port,
             auth: None,
         };
-        let mut host = bounded(NetHost::new(Tls::default(), proxy));
+        let mut host = bounded(NetHostStd::new(Tls::default(), proxy));
         let endpoint = NetEndpoint::Tcp {
             host: "imap.example.org".into(),
             port: 993,
@@ -665,7 +665,7 @@ fn a_greeting_sent_with_the_http_proxy_reply_reaches_the_coroutine() {
         port,
         auth: None,
     };
-    let mut host = bounded(NetHost::new(Tls::default(), proxy));
+    let mut host = bounded(NetHostStd::new(Tls::default(), proxy));
     host.set_read_timeout(Some(NET_DEADLINE_BOUND));
     let endpoint = NetEndpoint::Tcp {
         host: "imap.example.org".into(),
@@ -688,7 +688,7 @@ fn a_greeting_sent_with_the_socks5_proxy_reply_reaches_the_coroutine() {
         port,
         auth: None,
     };
-    let mut host = bounded(NetHost::new(Tls::default(), proxy));
+    let mut host = bounded(NetHostStd::new(Tls::default(), proxy));
     host.set_read_timeout(Some(NET_DEADLINE_BOUND));
     let endpoint = NetEndpoint::Tcp {
         host: "imap.example.org".into(),
@@ -704,7 +704,7 @@ fn a_peer_not_reading_fails_a_large_write_within_the_deadline() {
     let port = serve_silent(false);
 
     let ((written, next), _) = within(move || {
-        let mut host = bounded(NetHost::new(Tls::default(), Proxy::None));
+        let mut host = bounded(NetHostStd::new(Tls::default(), Proxy::None));
         let endpoint = NetEndpoint::Tcp {
             host: "127.0.0.1".into(),
             port,
@@ -795,7 +795,7 @@ fn a_large_write_reaches_the_tls_peer_whole() {
 
 #[test]
 fn without_deadlines_a_peer_reading_late_takes_the_whole_write() {
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
     let (handle, peer) = plain_pair(&mut host);
 
     let reader = thread::spawn(move || {
@@ -856,7 +856,7 @@ fn the_connect_deadline_leaves_no_timeout_on_a_tls_stream() {
 
 #[test]
 fn a_read_asking_none_times_out_under_the_read_deadline() {
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
     host.set_read_timeout(Some(NET_DEADLINE));
     let (handle, peer) = plain_pair(&mut host);
 
@@ -872,7 +872,7 @@ fn a_read_asking_none_times_out_under_the_read_deadline() {
 
 #[test]
 fn a_read_asking_a_timeout_keeps_it_under_the_read_deadline() {
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
     host.set_read_timeout(Some(Duration::from_secs(60)));
     let (handle, peer) = plain_pair(&mut host);
 
@@ -887,7 +887,7 @@ fn a_read_asking_a_timeout_keeps_it_under_the_read_deadline() {
 
 #[test]
 fn a_zero_timeout_read_waits_for_none_under_the_read_deadline() {
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
     host.set_read_timeout(Some(NET_DEADLINE));
     let (handle, _peer) = plain_pair(&mut host);
 
@@ -897,7 +897,7 @@ fn a_zero_timeout_read_waits_for_none_under_the_read_deadline() {
 
 #[test]
 fn the_read_deadline_leaves_no_timeout_on_the_stream() {
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
     host.set_read_timeout(Some(NET_DEADLINE));
     let (handle, mut peer) = plain_pair(&mut host);
 
@@ -919,7 +919,7 @@ fn the_read_deadline_leaves_no_timeout_on_the_stream() {
 
 #[test]
 fn the_deadlines_leave_no_timeout_on_a_plain_stream() {
-    let mut host = bounded(NetHost::new(Tls::default(), Proxy::None));
+    let mut host = bounded(NetHostStd::new(Tls::default(), Proxy::None));
     let (handle, mut peer) = plain_pair(&mut host);
 
     host.write(handle, b"ping\r\n").unwrap();
@@ -947,11 +947,11 @@ fn serve_accept(pki: &Pki, provider: TlsProvider) -> u16 {
     };
 
     thread::spawn(move || {
-        let mut host = NetHost::default();
+        let mut host = NetHostStd::default();
         host.set_tls_accept(Some(accept));
 
         let (tcp, _) = listener.accept().unwrap();
-        let handle = host.adopt(tcp).unwrap();
+        let handle = host.attach(tcp).unwrap();
         host.tls_accept(handle, vec!["smtp".into()]).unwrap();
 
         let line = read_line(&mut host, handle);
@@ -1022,8 +1022,8 @@ fn an_accept_without_a_certificate_is_refused() {
     let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (tcp, _) = listener.accept().unwrap();
 
-    let mut host = NetHost::default();
-    let handle = host.adopt(tcp).unwrap();
+    let mut host = NetHostStd::default();
+    let handle = host.attach(tcp).unwrap();
     let refused = host.tls_accept(handle, Vec::new());
 
     let Err(NetError::Failed(err)) = refused else {
@@ -1038,13 +1038,13 @@ fn an_accept_without_a_certificate_is_refused() {
 /// A read leaves its timeout on the socket, a zero-timeout read leaves it
 /// there too, and a read asking none removes it.
 #[test]
-fn an_adopted_stream_keeps_the_timeout_of_its_last_read() {
+fn an_attached_stream_keeps_the_timeout_of_its_last_read() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (mut peer, _) = listener.accept().unwrap();
 
-    let mut host = NetHost::default();
-    let handle = host.adopt(socket.try_clone().unwrap()).unwrap();
+    let mut host = NetHostStd::default();
+    let handle = host.attach(socket.try_clone().unwrap()).unwrap();
     let mut buf = [0; 8];
 
     let timeout = Some(Duration::from_millis(100));

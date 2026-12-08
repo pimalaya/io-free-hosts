@@ -1,37 +1,11 @@
-//! # Filesystem
+//! # Filesystem std
 //!
-//! The blocking std answers to the io-free filesystem requests.
+//! [`FsHostStd`], the blocking host of io-free's filesystem requests.
 //!
-//! A filesystem crate built on io-free (Maildir, vdir, mbox) never touches
-//! a file: its coroutines ask the requests of io-free's filesystem group,
-//! one path each, and the application answers them. [`FsHost`] is that
-//! answer for a blocking std application, one method per request plus
-//! [`FsHost::answer`] for the whole group.
-//!
-//! Each request opens what it needs and closes it before answering, so the
-//! host keeps no state between requests, with one exception: a file the
-//! application holds open ([`FsHost::hold`]). A classic POSIX fcntl lock
-//! (every Unix but Linux and Android, where open file description locks
-//! exist) is released when the process closes any descriptor of the file,
-//! so a host opening and closing a locked file for a ranged read would drop
-//! the lock. The application taking such a lock for a coroutine (io-mbox's
-//! own lock request) holds the file here and locks the descriptor
-//! [`FsHost::hold`] gives; every request on a path leading to that file,
-//! however spelled, then goes through it, until [`FsHost::release`].
-//!
-//! A held file is known by what it is: its device and inode on Unix, its
-//! volume and file index elsewhere, read when it is held. Each request first
-//! reads what its path leads to (a stat on Unix, which opens nothing), so a
-//! held file renamed by this host or another process is reached by any path
-//! that leads to it now.
-//!
-//! The path a file was held at, as spelled, never reaches another file:
-//! once it no longer leads to the held file (another process renamed,
-//! removed or replaced it), every request on the file at that path fails
-//! instead of opening what is there now, so a lock taken on the held file
-//! never covers a write to a file nobody locked. The failure is
-//! [`FsError::Replaced`], which a coroutine tells apart. A rename by this
-//! host carries the held path along.
+//! Each request opens what it needs and closes it before answering, except
+//! the files the application holds ([`FsHostStd::hold`]): closing any
+//! descriptor of a file drops its POSIX fcntl locks, so a locked file is
+//! held here and every request reaching it goes through its descriptor.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -47,8 +21,8 @@ use io_free::{
         dir::{FsDirCreate, FsDirEntry, FsDirRead, FsDirRemove, FsDirRemoveParams, FsDirSync},
         file::{
             FsFileCopy, FsFileRead, FsFileReadRange, FsFileReadRangeParams, FsFileRemove,
-            FsFileSync, FsFileTruncate, FsFileTruncateParams, FsFileWrite, FsFileWriteMode,
-            FsFileWriteParams, FsFileWriteRange, FsFileWriteRangeParams,
+            FsFileSync, FsFileTruncate, FsFileWrite, FsFileWriteMode, FsFileWriteParams,
+            FsFileWriteRange, FsFileWriteRangeParams,
         },
         path::{FsKind, FsMeta, FsPathCanonicalize, FsPathMeta, FsPathPair, FsPathRename},
     },
@@ -58,46 +32,30 @@ use io_free::{
 use log::trace;
 
 /// Answers the filesystem requests of an application's coroutines with
-/// [`std::fs`], and holds the files the application asks to keep open.
+/// [`std::fs`], holding the files the application keeps open.
 ///
-/// Every failure goes to the coroutine that asked: a missing path or
-/// parent as [`FsError::NotFound`] (a file standing where a directory is
-/// expected included), a path taken as [`FsError::AlreadyExists`], a
-/// refusal as [`FsError::PermissionDenied`], anything else as
-/// [`FsError::Failed`] keeping the [`io::Error`] whole. A request on the
-/// path a file was held at, once that path no longer leads to it, fails as
-/// [`FsError::Replaced`].
+/// A missing path or parent fails as [`FsError::NotFound`], a taken one as
+/// [`FsError::AlreadyExists`], a refusal as [`FsError::PermissionDenied`],
+/// anything else as [`FsError::Failed`].
 #[derive(Debug, Default)]
-pub struct FsHost {
+pub struct FsHostStd {
     held: Vec<FsHeld>,
 }
 
-impl FsHost {
+impl FsHostStd {
     /// Creates a host holding no file.
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Opens the existing file at `path` for reading and writing and keeps
-    /// it open, giving its descriptor; a file held already, under any path,
-    /// is given as is.
+    /// it open until [`Self::release`], giving its descriptor to lock.
     ///
-    /// Until [`Self::release`], every request on a path leading to this
-    /// file, however spelled (`./`, `//`, a symbolic link, its canonical
-    /// form), reads, writes, truncates, syncs, copies, removes and renames
-    /// through this descriptor, never opening another, so a lock taken on it
-    /// stays. Another path that no longer leads to it answers what is there
-    /// now, but `path` itself, as spelled here, never reaches another file:
-    /// once the file was renamed, removed or replaced behind the host, every
-    /// such request on `path` fails as [`FsError::Replaced`], and so does
-    /// holding it again. A [`FsHost::path_rename`] of the held file carries
-    /// `path` along to its new name. [`FsHost::path_meta`] always reads the
-    /// path itself.
-    ///
-    /// The host forgets the file, closing its descriptor, once a request
-    /// removing it succeeded: [`FsHost::file_remove`] on a path leading to
-    /// it, a recursive [`FsHost::dir_remove`] of a directory holding it, a
-    /// [`FsHost::path_rename`] of another file over it.
+    /// Every request on a path leading to the file, however spelled, goes
+    /// through this descriptor. Once `path` no longer leads to it (renamed,
+    /// removed or replaced behind the host), requests on `path` fail as
+    /// [`FsError::Replaced`]. A rename by this host carries `path` along,
+    /// and a removal by this host forgets the file.
     pub fn hold(&mut self, path: &str) -> Result<&File, FsError> {
         if let Some(i) = self.held_position(path)? {
             return Ok(&self.held[i].file);
@@ -113,8 +71,8 @@ impl FsHost {
         Ok(&self.held[i].file)
     }
 
-    /// Closes the file held at that very path, else the held file `path`
-    /// leads to; returns whether one was.
+    /// Closes the file held at `path`, else the held file `path` leads to;
+    /// returns whether one was.
     pub fn release(&mut self, path: &str) -> bool {
         trace!("release file {path}");
 
@@ -135,19 +93,94 @@ impl FsHost {
         }
     }
 
-    /// Reads the whole file at `path`.
-    pub fn file_read(&self, path: &str) -> Result<Vec<u8>, FsError> {
-        trace!("read file {path}");
-        let file = self.open(path, OpenOptions::new().read(true))?;
-        let mut file = file.get();
-        let mut bytes = Vec::new();
-        file.seek(SeekFrom::Start(0)).map_err(fs_error)?;
-        file.read_to_end(&mut bytes).map_err(fs_error)?;
-        Ok(bytes)
+    /// Answers a request of io-free's filesystem group.
+    ///
+    /// For a vocabulary entry `Fs(group io_free::fs_group)`, its arm is
+    /// `Yield::Fs(ask) => host.answer(ask, answer)`.
+    pub fn answer<V: FsIo, B: HostBuffers>(&mut self, ask: FsYield, answer: Answer<'_, V, B>) {
+        match ask {
+            FsYield::FileRead(path) => {
+                trace!("read file {path}");
+
+                let file = self.open(&path, OpenOptions::new().read(true));
+                let reply = file.and_then(|file| {
+                    let mut file = file.get();
+                    let mut bytes = Vec::new();
+                    file.seek(SeekFrom::Start(0)).map_err(fs_error)?;
+                    file.read_to_end(&mut bytes).map_err(fs_error)?;
+                    Ok(bytes)
+                });
+
+                answer.reply(<V as Yields<FsFileRead>>::reply(reply));
+            }
+            FsYield::FileWrite(params) => {
+                let reply = self.file_write(&params);
+                answer.reply(<V as Yields<FsFileWrite>>::reply(reply));
+            }
+            FsYield::FileReadRange(params) => {
+                let reply = self.file_read_range(&params);
+                answer.reply(<V as Yields<FsFileReadRange>>::reply(reply));
+            }
+            FsYield::FileWriteRange(params) => {
+                let reply = self.file_write_range(&params);
+                answer.reply(<V as Yields<FsFileWriteRange>>::reply(reply));
+            }
+            FsYield::FileTruncate(params) => {
+                trace!("truncate file {} to {}", params.path, params.len);
+
+                let file = self.open(&params.path, OpenOptions::new().write(true));
+                let reply = file.and_then(|file| file.get().set_len(params.len).map_err(fs_error));
+
+                answer.reply(<V as Yields<FsFileTruncate>>::reply(reply));
+            }
+            FsYield::FileRemove(path) => {
+                let reply = self.file_remove(&path);
+                answer.reply(<V as Yields<FsFileRemove>>::reply(reply));
+            }
+            FsYield::FileCopy(FsPathPair { from, to }) => {
+                let reply = self.file_copy(&from, &to);
+                answer.reply(<V as Yields<FsFileCopy>>::reply(reply));
+            }
+            FsYield::FileSync(path) => {
+                let reply = self.file_sync(&path);
+                answer.reply(<V as Yields<FsFileSync>>::reply(reply));
+            }
+            FsYield::DirRead(path) => {
+                let reply = self.dir_read(&path);
+                answer.reply(<V as Yields<FsDirRead>>::reply(reply));
+            }
+            FsYield::DirCreate(path) => {
+                trace!("create dir {path}");
+                let reply = fs::create_dir_all(&path).map_err(fs_error);
+                answer.reply(<V as Yields<FsDirCreate>>::reply(reply));
+            }
+            FsYield::DirRemove(params) => {
+                let reply = self.dir_remove(&params);
+                answer.reply(<V as Yields<FsDirRemove>>::reply(reply));
+            }
+            FsYield::DirSync(path) => {
+                trace!("sync dir {path}");
+                let reply = sync_dir(&path).map_err(fs_error);
+                answer.reply(<V as Yields<FsDirSync>>::reply(reply));
+            }
+            FsYield::PathRename(FsPathPair { from, to }) => {
+                let reply = self.path_rename(&from, &to);
+                answer.reply(<V as Yields<FsPathRename>>::reply(reply));
+            }
+            FsYield::PathMeta(path) => {
+                trace!("stat {path}");
+                let reply = fs::metadata(&path).map(|meta| fs_meta(&meta));
+                answer.reply(<V as Yields<FsPathMeta>>::reply(reply.map_err(fs_error)));
+            }
+            FsYield::PathCanonicalize(path) => {
+                let reply = self.path_canonicalize(&path);
+                answer.reply(<V as Yields<FsPathCanonicalize>>::reply(reply));
+            }
+        }
     }
 
-    /// Writes the whole file `params` name, as its mode says.
-    pub fn file_write(&self, params: &FsFileWriteParams) -> Result<(), FsError> {
+    /// Writes the whole file, as its mode says.
+    fn file_write(&self, params: &FsFileWriteParams) -> Result<(), FsError> {
         let FsFileWriteParams {
             path,
             bytes,
@@ -189,8 +222,8 @@ impl FsHost {
         file.write_all(bytes).map_err(fs_error)
     }
 
-    /// Reads at most `len` bytes from `offset` of the file `params` name.
-    pub fn file_read_range(&self, params: &FsFileReadRangeParams) -> Result<Vec<u8>, FsError> {
+    /// Reads at most `len` bytes from `offset`.
+    fn file_read_range(&self, params: &FsFileReadRangeParams) -> Result<Vec<u8>, FsError> {
         let FsFileReadRangeParams { path, offset, len } = params;
         trace!("read file {path} ({len} bytes at {offset})");
 
@@ -209,9 +242,9 @@ impl FsHost {
         Ok(bytes)
     }
 
-    /// Writes bytes from `offset` into the existing file `params` name,
-    /// restoring its length when a write from its end fails.
-    pub fn file_write_range(&self, params: &FsFileWriteRangeParams) -> Result<(), FsError> {
+    /// Writes bytes from `offset` into an existing file, restoring its
+    /// length when a write from its end fails.
+    fn file_write_range(&self, params: &FsFileWriteRangeParams) -> Result<(), FsError> {
         let FsFileWriteRangeParams {
             path,
             offset,
@@ -236,18 +269,9 @@ impl FsHost {
         Ok(())
     }
 
-    /// Cuts or extends the existing file `params` name.
-    pub fn file_truncate(&self, params: &FsFileTruncateParams) -> Result<(), FsError> {
-        let FsFileTruncateParams { path, len } = params;
-        trace!("truncate file {path} to {len}");
-
-        let file = self.open(path, OpenOptions::new().write(true))?;
-        file.get().set_len(*len).map_err(fs_error)
-    }
-
-    /// Removes the file at `path`, or the symbolic link itself; a held file
-    /// it was is forgotten once removed.
-    pub fn file_remove(&mut self, path: &str) -> Result<(), FsError> {
+    /// Removes a file or the symbolic link itself, forgetting the held
+    /// file it was.
+    fn file_remove(&mut self, path: &str) -> Result<(), FsError> {
         trace!("remove file {path}");
 
         let held = self.held_named(path)?;
@@ -260,13 +284,11 @@ impl FsHost {
         Ok(())
     }
 
-    /// Copies the file at `from` to `to`, its permissions with it; gives
-    /// how many bytes were copied.
+    /// Copies a file and its permissions, giving the bytes copied.
     ///
-    /// Both paths leading to one file, however spelled, is refused with
-    /// [`FsError::Failed`] of kind [`io::ErrorKind::InvalidInput`]: opening
-    /// the target would empty the source.
-    pub fn file_copy(&self, from: &str, to: &str) -> Result<u64, FsError> {
+    /// Two paths to one file are refused as [`io::ErrorKind::InvalidInput`]:
+    /// opening the target would empty the source.
+    fn file_copy(&self, from: &str, to: &str) -> Result<u64, FsError> {
         trace!("copy file {from} to {to}");
 
         let held_source = self.held(from)?;
@@ -311,11 +333,9 @@ impl FsHost {
         io::copy(&mut source, &mut target).map_err(fs_error)
     }
 
-    /// Flushes the file at `path` to stable storage.
-    ///
-    /// Flushing needs write access outside Unix, so there a file it may not
+    /// Flushes a file to stable storage; outside Unix, a file it may not
     /// write is answered done.
-    pub fn file_sync(&self, path: &str) -> Result<(), FsError> {
+    fn file_sync(&self, path: &str) -> Result<(), FsError> {
         trace!("sync file {path}");
 
         if let Some(file) = self.held(path)? {
@@ -334,14 +354,11 @@ impl FsHost {
         file.and_then(|file| file.sync_all()).map_err(fs_error)
     }
 
-    /// Lists the directory at `path`.
+    /// Lists a directory, a symbolic link's kind read from its target.
     ///
-    /// A symbolic link is followed for its kind, at the cost of a stat of
-    /// its target; any other entry's kind comes from the directory itself
-    /// where the platform gives it. A name that is not valid UTF-8 is given
-    /// with its invalid sequences replaced by U+FFFD: a request naming it
-    /// reaches the file whose name that is, if any, never the entry.
-    pub fn dir_read(&self, path: &str) -> Result<Vec<FsDirEntry>, FsError> {
+    /// A name that is not UTF-8 has its invalid sequences replaced by
+    /// U+FFFD.
+    fn dir_read(&self, path: &str) -> Result<Vec<FsDirEntry>, FsError> {
         trace!("read dir {path}");
 
         let mut entries = Vec::new();
@@ -356,18 +373,9 @@ impl FsHost {
         Ok(entries)
     }
 
-    /// Creates the directory at `path` and its missing parents.
-    pub fn dir_create(&self, path: &str) -> Result<(), FsError> {
-        trace!("create dir {path}");
-        fs::create_dir_all(path).map_err(fs_error)
-    }
-
-    /// Removes the directory `params` name; the held files a recursive
-    /// removal took with it are forgotten once it succeeded.
-    ///
-    /// While files are held, a recursive removal first walks the directory
-    /// to find them, symbolic links not followed.
-    pub fn dir_remove(&mut self, params: &FsDirRemoveParams) -> Result<(), FsError> {
+    /// Removes a directory, forgetting the held files a recursive removal
+    /// took with it.
+    fn dir_remove(&mut self, params: &FsDirRemoveParams) -> Result<(), FsError> {
         let FsDirRemoveParams { path, recursive } = params;
         trace!("remove dir {path} (recursive: {recursive})");
 
@@ -389,24 +397,11 @@ impl FsHost {
         Ok(())
     }
 
-    /// Flushes the directory at `path` to stable storage, so the names it
-    /// holds survive a power cut.
+    /// Renames `from` to `to`, carrying a held file along and forgetting
+    /// the one replaced.
     ///
-    /// A directory cannot be flushed outside Unix: there it is answered
-    /// done.
-    pub fn dir_sync(&self, path: &str) -> Result<(), FsError> {
-        trace!("sync dir {path}");
-        sync_dir(path).map_err(fs_error)
-    }
-
-    /// Renames `from` to `to`; a held file `from` named is held at `to`
-    /// from then on, and a held file `to` named, replaced by another, is
-    /// forgotten, once the rename succeeded.
-    ///
-    /// A path renamed onto itself, or onto another path to the same file,
-    /// changes nothing. A directory renamed over a file fails with
-    /// [`FsError::Failed`] (not [`FsError::NotFound`]).
-    pub fn path_rename(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+    /// A directory renamed over a file fails as [`FsError::Failed`].
+    fn path_rename(&mut self, from: &str, to: &str) -> Result<(), FsError> {
         trace!("rename {from} to {to}");
 
         let moved = self.held_named(from)?;
@@ -433,20 +428,8 @@ impl FsHost {
         Ok(())
     }
 
-    /// Reads the metadata of `path`, symbolic links followed.
-    ///
-    /// Always the path itself, held file or not: it tells what is there
-    /// now.
-    pub fn path_meta(&self, path: &str) -> Result<FsMeta, FsError> {
-        trace!("stat {path}");
-        let meta = fs::metadata(path).map_err(fs_error)?;
-        Ok(fs_meta(&meta))
-    }
-
-    /// Resolves `path` to its absolute form, every symbolic link followed.
-    ///
-    /// A resolved path that is not valid UTF-8 fails.
-    pub fn path_canonicalize(&self, path: &str) -> Result<String, FsError> {
+    /// Resolves `path` to its absolute form, a non-UTF-8 result failing.
+    fn path_canonicalize(&self, path: &str) -> Result<String, FsError> {
         trace!("canonicalize {path}");
 
         let canonical = fs::canonicalize(path).map_err(fs_error)?;
@@ -455,77 +438,6 @@ impl FsHost {
             let err = "Canonical path is not valid UTF-8";
             FsError::failed(io::Error::new(io::ErrorKind::InvalidData, err))
         })
-    }
-
-    /// Answers one request of io-free's filesystem group with the method
-    /// matching it.
-    ///
-    /// For a vocabulary embedding the group as `Fs(group
-    /// io_free::fs_group)`, its arm is `Yield::Fs(ask) => host.answer(ask,
-    /// answer)`.
-    pub fn answer<V: FsIo, B: HostBuffers>(&mut self, ask: FsYield, answer: Answer<'_, V, B>) {
-        match ask {
-            FsYield::FileRead(path) => {
-                let reply = self.file_read(&path);
-                answer.reply(<V as Yields<FsFileRead>>::reply(reply));
-            }
-            FsYield::FileWrite(params) => {
-                let reply = self.file_write(&params);
-                answer.reply(<V as Yields<FsFileWrite>>::reply(reply));
-            }
-            FsYield::FileReadRange(params) => {
-                let reply = self.file_read_range(&params);
-                answer.reply(<V as Yields<FsFileReadRange>>::reply(reply));
-            }
-            FsYield::FileWriteRange(params) => {
-                let reply = self.file_write_range(&params);
-                answer.reply(<V as Yields<FsFileWriteRange>>::reply(reply));
-            }
-            FsYield::FileTruncate(params) => {
-                let reply = self.file_truncate(&params);
-                answer.reply(<V as Yields<FsFileTruncate>>::reply(reply));
-            }
-            FsYield::FileRemove(path) => {
-                let reply = self.file_remove(&path);
-                answer.reply(<V as Yields<FsFileRemove>>::reply(reply));
-            }
-            FsYield::FileCopy(FsPathPair { from, to }) => {
-                let reply = self.file_copy(&from, &to);
-                answer.reply(<V as Yields<FsFileCopy>>::reply(reply));
-            }
-            FsYield::FileSync(path) => {
-                let reply = self.file_sync(&path);
-                answer.reply(<V as Yields<FsFileSync>>::reply(reply));
-            }
-            FsYield::DirRead(path) => {
-                let reply = self.dir_read(&path);
-                answer.reply(<V as Yields<FsDirRead>>::reply(reply));
-            }
-            FsYield::DirCreate(path) => {
-                let reply = self.dir_create(&path);
-                answer.reply(<V as Yields<FsDirCreate>>::reply(reply));
-            }
-            FsYield::DirRemove(params) => {
-                let reply = self.dir_remove(&params);
-                answer.reply(<V as Yields<FsDirRemove>>::reply(reply));
-            }
-            FsYield::DirSync(path) => {
-                let reply = self.dir_sync(&path);
-                answer.reply(<V as Yields<FsDirSync>>::reply(reply));
-            }
-            FsYield::PathRename(FsPathPair { from, to }) => {
-                let reply = self.path_rename(&from, &to);
-                answer.reply(<V as Yields<FsPathRename>>::reply(reply));
-            }
-            FsYield::PathMeta(path) => {
-                let reply = self.path_meta(&path);
-                answer.reply(<V as Yields<FsPathMeta>>::reply(reply));
-            }
-            FsYield::PathCanonicalize(path) => {
-                let reply = self.path_canonicalize(&path);
-                answer.reply(<V as Yields<FsPathCanonicalize>>::reply(reply));
-            }
-        }
     }
 
     /// The file at `path`: the held one it leads to, or one opened with
@@ -545,12 +457,10 @@ impl FsHost {
     }
 
     /// Where the held file a request on `path` goes through is: the one
-    /// held at that very path, else the one `path` leads to, symbolic links
-    /// followed.
+    /// held at that path, else the one `path` leads to.
     ///
-    /// A path a file was held at that no longer leads to it fails as
-    /// [`FsError::Replaced`], so that a request on it never reaches a file
-    /// nobody holds.
+    /// A held path no longer leading to its file fails as
+    /// [`FsError::Replaced`].
     fn held_position(&self, path: &str) -> Result<Option<usize>, FsError> {
         if self.held.is_empty() {
             return Ok(None);
@@ -681,13 +591,10 @@ impl FsFile<'_> {
     }
 }
 
-/// The kind of a directory entry, symbolic links followed, and whether it
-/// is one.
+/// The kind of a directory entry, links followed, and whether it is a link.
 ///
-/// A link leading nowhere is `Missing` and a link; a link renamed or
-/// removed between the listing and the reading of its kind is `Missing`
-/// and no link, as any entry gone by then, so a reader tells a dangling
-/// link from an entry to look for again.
+/// A dangling link is `Missing` and a link; an entry gone since the listing
+/// is `Missing` and no link.
 fn entry_kind(entry: &fs::DirEntry) -> (FsKind, bool) {
     let file_type = match entry.file_type() {
         Ok(file_type) => file_type,
@@ -747,10 +654,8 @@ fn fs_meta(meta: &fs::Metadata) -> FsMeta {
     }
 }
 
-/// The group's error for `err`, its kind told apart where the group names
-/// it, kept whole otherwise. A file standing where a directory is expected
-/// (`ENOTDIR`) is a missing path: nothing at the path is the directory
-/// asked.
+/// The group's error for `err`, kept whole when the group names no kind
+/// for it. `ENOTDIR` is a missing path.
 fn fs_error(err: io::Error) -> FsError {
     match err.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => FsError::NotFound,
@@ -767,7 +672,7 @@ mod tests {
     use io_free::fs::path::FsKind;
     use tempfile::tempdir;
 
-    use crate::fs::entry_kind;
+    use crate::fs::std::entry_kind;
 
     /// A link to nothing is a missing link, while a link renamed between
     /// the listing and the reading of its kind is a missing entry, not a

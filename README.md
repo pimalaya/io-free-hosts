@@ -1,8 +1,10 @@
-# Stream [![Documentation](https://img.shields.io/docsrs/pimalaya-stream?style=flat&logo=docs.rs&logoColor=white)](https://docs.rs/pimalaya-stream/latest/pimalaya_stream) [![Matrix](https://img.shields.io/badge/chat-%23pimalaya-blue?style=flat&logo=matrix&logoColor=white)](https://matrix.to/#/#pimalaya:matrix.org) [![Mastodon](https://img.shields.io/badge/news-%40pimalaya-blue?style=flat&logo=mastodon&logoColor=white)](https://fosstodon.org/@pimalaya) [![Sponsor](https://img.shields.io/badge/sponsor-pink?style=flat&logo=github-sponsors&logoColor=white)](https://pimalaya.org/sponsor/)
+# I/O-free hosts [![Documentation](https://img.shields.io/docsrs/io-free-hosts?style=flat&logo=docs.rs&logoColor=white)](https://docs.rs/io-free-hosts/latest/io_free_hosts) [![Matrix](https://img.shields.io/badge/chat-%23pimalaya-blue?style=flat&logo=matrix&logoColor=white)](https://matrix.to/#/#pimalaya:matrix.org) [![Mastodon](https://img.shields.io/badge/news-%40pimalaya-blue?style=flat&logo=mastodon&logoColor=white)](https://fosstodon.org/@pimalaya) [![Sponsor](https://img.shields.io/badge/sponsor-pink?style=flat&logo=github-sponsors&logoColor=white)](https://pimalaya.org/sponsor/)
 
-Standard, blocking host of io-free coroutines
+Hosts for io-free coroutines
 
-A library built on [io-free](https://github.com/pimalaya/io-free) never touches the system: its coroutines yield whenever they need I/O, and the host performs it. This crate is that host for a std application. Each concern has its own host behind its own cargo feature, so an application only pulls what its coroutines ask for. It is also where the TLS provider is picked: libraries on io-free declare none.
+A library built on [io-free](https://github.com/pimalaya/io-free) never touches the system: its coroutines yield whenever they need I/O, and the host performs it. This crate holds those hosts, one per capability, each behind its own cargo feature, so an application only pulls what its coroutines ask for. It is also where the TLS provider is picked: libraries on io-free declare none.
+
+This crate was named pimalaya-stream up to 0.4.x, which stays on crates.io with its blocking `Stream`.
 
 ## Table of contents
 
@@ -17,21 +19,22 @@ A library built on [io-free](https://github.com/pimalaya/io-free) never touches 
 
 ## Features
 
-- **Network** (`net`): `NetHost` connects TCP and Unix-domain streams, reads and writes them, secures them with TLS as a client or as a server, and binds UDP sockets.
-- **Proxy** (`net`): connections tunnel through SOCKS5 or HTTP `CONNECT`, read from the ambient proxy variables by default.
-- **TLS**: Rustls (`rustls-ring` default, `rustls-aws`) or Native TLS (`native-tls`), with mutual TLS and a pinned server certificate.
-- **Filesystem** (`fs`): `FsHost` answers file and directory requests with `std::fs`, and keeps files open for locks.
-- **Process** (`process`): `ProcessHost` runs programs.
-- **Time** (`time`): `TimeHost` answers the clock and the sleeps, interruptible from another thread.
+- **Network** (`net`): `NetHostStd` connects TCP and Unix-domain streams, reads and writes them, secures them with TLS as a client or a server, and binds UDP sockets.
+- **Proxy** (`net`): connections tunnel through SOCKS5 or HTTP `CONNECT`, read from the proxy variables of the environment by default.
+- **TLS**: Rustls (`rustls-ring`, `rustls-aws`) or Native TLS (`native-tls`), with mutual TLS and a pinned server certificate.
+- **Filesystem** (`fs`): `FsHostStd` answers file and directory requests, and holds files open for their locks.
+- **Process** (`process`): `ProcessHostStd` runs programs.
+- **Time** (`time`): `TimeHostStd` answers the clock and the sleeps, interruptible from another thread.
 - **Random** (`random`): `RandomHost` draws random bytes from the operating system.
-- **Blocking stream** (`net`): `Stream`, one `Read + Write` handle over TCP, Unix-domain sockets or TLS, with its retry strategy, for a client not on io-free.
+
+The hosts above are blocking, under the `std` runtime feature, which the default (`std` and `rustls-ring`) turns on.
 
 > [!TIP]
-> pimalaya-stream is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate each host and the TLS providers. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/pimalaya-stream/latest/features).
+> io-free-hosts is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate each capability, runtime and TLS provider. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/io-free-hosts/latest/features).
 
 ## Usage
 
-See documentation at [docs.rs](https://docs.rs/pimalaya-stream/latest/pimalaya_stream).
+See documentation at [docs.rs](https://docs.rs/io-free-hosts/latest/io_free_hosts).
 
 ## Examples
 

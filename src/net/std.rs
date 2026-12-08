@@ -1,26 +1,8 @@
-//! # Net
+//! # Net std
 //!
-//! The blocking std answers to the io-free network requests. A protocol
-//! crate built on io-free never opens a socket: its coroutines ask to
-//! connect, to secure, to read, to write and to close, and the application
-//! answers. [`NetHost`] is that answer, one method per request, so the
-//! application binds each arm of its vocabulary to the method it wants, or
-//! to its own code.
-//!
-//! A stream is a plain socket, TCP or Unix-domain, secured in place when
-//! asked. Under Rustls the session sits beside the socket and ciphers what
-//! [`NetHost::write`] sends and deciphers what [`NetHost::read`] receives;
-//! under Native TLS the session owns the socket. Either way the handle the
-//! coroutine holds never changes.
-//!
-//! The host holds one [`Tls`] and one [`Proxy`] per [`NetProfile`], each
-//! connection naming its own, and one [`TlsAccept`] for the streams it
-//! accepts TLS on as a server. The code is split by concern: opening
-//! streams in connect, TLS in tls, datagram sockets in datagram, the
-//! sockets and their timeouts in socket and transport.
-//!
-//! [`Tls`]: crate::tls::Tls
-//! [`TlsAccept`]: crate::tls::TlsAccept
+//! [`NetHostStd`], the blocking host of io-free's network requests. Its
+//! submodules split it by concern: connect, tls, datagram, and the sockets
+//! with their timeouts (socket, transport).
 
 mod connect;
 mod datagram;
@@ -45,7 +27,7 @@ use io_free::{
 use log::debug;
 
 use crate::{
-    net::{
+    net::std::{
         datagram::NetDatagram,
         socket::{NetSocketWait, is_timeout, socket_timeout},
         tls::NetAccept,
@@ -55,21 +37,14 @@ use crate::{
     tls::Tls,
 };
 
-/// The streams and datagram sockets of one application, each behind the
-/// handle it was given, and the network settings they open with.
+/// The streams and datagram sockets of an application, each behind its
+/// handle, with the settings they open with.
 ///
-/// Every failure goes to the coroutine that asked, as a [`NetError`]
-/// keeping its source chain. A read asking a timeout waits that long for
-/// each socket read, then answers [`NetError::TimedOut`]; so do the
-/// connect, the write and a read asking none under the host's own
-/// timeouts ([`NetHost::set_connect_timeout`],
-/// [`NetHost::set_write_timeout`], [`NetHost::set_read_timeout`]).
-///
-/// A socket operation a signal interrupted runs again, and one answering
-/// not ready before its deadline runs again for the time left, so neither
-/// is taken for a failure or a timeout.
+/// Failures reach the coroutine as [`NetError`], their source chain kept.
+/// A socket operation interrupted by a signal, or not ready before its
+/// deadline, runs again.
 #[derive(Debug)]
-pub struct NetHost {
+pub struct NetHostStd {
     profiles: BTreeMap<NetProfile, NetSettings>,
     accept: Option<NetAccept>,
     streams: Vec<NetStream>,
@@ -80,9 +55,9 @@ pub struct NetHost {
     read_timeout: Option<Duration>,
 }
 
-impl NetHost {
-    /// Creates a host whose profile 0 connects through `proxy` and
-    /// secures its streams with `tls`.
+impl NetHostStd {
+    /// Creates a host whose profile 0 connects through `proxy` and secures
+    /// its streams with `tls`.
     pub fn new(tls: Tls, proxy: Proxy) -> Self {
         let mut host = Self {
             profiles: BTreeMap::new(),
@@ -99,59 +74,36 @@ impl NetHost {
         host
     }
 
-    /// Bounds the opening of a stream, whatever its profile: each socket
-    /// operation of it waits `timeout` at most, then the request answers
-    /// [`NetError::TimedOut`].
+    /// Bounds each socket operation of opening a stream: the TCP connect to
+    /// each resolved address, the proxy and the TLS handshakes.
     ///
-    /// It bounds the TCP connect to each address the host resolves to, so
-    /// a name with several addresses may take that long for each, the
-    /// connect and the handshake of a proxy, and the TLS handshake of a TLS
-    /// endpoint, of a [`NetHost::tls_upgrade`] and of a
-    /// [`NetHost::tls_accept`]. They never bound a later request, each
-    /// giving its socket the timeout it asks.
-    ///
-    /// `None`, the default, waits for ever. The name resolution, bounded by
-    /// the system resolver's own timeouts only, and the connect of a
-    /// Unix-domain socket never take it: std offers no timeout for either.
-    /// A zero timeout stands for the shortest a socket takes.
+    /// `None`, the default, waits for ever. The name resolution and the
+    /// Unix-domain connect are never bounded: std offers no timeout there.
     pub fn set_connect_timeout(&mut self, timeout: Option<Duration>) {
         self.connect_timeout = timeout;
     }
 
-    /// Bounds each [`NetHost::write`], whatever its stream: each socket
-    /// write waits `timeout` at most, then the write answers
-    /// [`NetError::TimedOut`]. A record a rustls session sends while
-    /// [`NetHost::read`] reads waits it too.
+    /// Bounds each socket write of [`Self::write`], and what a rustls
+    /// session sends while reading.
     ///
-    /// A write timing out has sent an unknown part of its bytes, so its
-    /// stream is dropped, its next request failing. `None`, the default,
-    /// waits for ever. A zero timeout stands for the shortest a socket
-    /// takes.
+    /// A write timing out drops its stream, having sent an unknown part.
+    /// `None`, the default, waits for ever.
     pub fn set_write_timeout(&mut self, timeout: Option<Duration>) {
         self.write_timeout = timeout;
     }
 
-    /// Bounds each [`NetHost::read`] asking no timeout, whatever its
-    /// stream: each socket read waits `timeout` at most, then the read
-    /// answers [`NetError::TimedOut`].
+    /// Bounds each socket read of a [`Self::read`] asking no timeout.
     ///
-    /// The protocol coroutines of the family read with no timeout, leaving
-    /// the deadline to their host, so this is the read deadline of a host
-    /// answering them. A read asking its own timeout keeps it, a zero one
-    /// still reading without blocking. `None`, the default, waits for
-    /// ever. A zero timeout stands for the shortest a socket takes.
+    /// The family's coroutines read with no timeout, so this is their read
+    /// deadline. `None`, the default, waits for ever.
     pub fn set_read_timeout(&mut self, timeout: Option<Duration>) {
         self.read_timeout = timeout;
     }
 
-    /// Sets the TLS and the proxy of `profile`, replacing those it held.
+    /// Sets the TLS and the proxy of `profile`.
     ///
-    /// A stream already open keeps its profile, and an upgrade of it
-    /// takes the TLS the profile holds then.
-    ///
-    /// Under Rustls the certificate files `tls` names are read at the
-    /// first handshake of the profile for an ALPN list, then kept: a file
-    /// changed on disk is read again only once the profile is set again.
+    /// Open streams keep their profile. Under rustls the certificate files
+    /// are read once per profile and ALPN list, again only after this.
     pub fn set_profile(&mut self, profile: NetProfile, tls: Tls, proxy: Proxy) {
         let settings = NetSettings {
             tls,
@@ -165,28 +117,9 @@ impl NetHost {
 
     /// Reads into `spare`, deciphering when the stream is secured.
     ///
-    /// With a `timeout`, each socket read waits that long at most. A
-    /// socket read a signal interrupted is read again, and one answering
-    /// not ready before the deadline, `timeout` from the start of the
-    /// request, is read again for the time left after a short pause. With
-    /// none, the host's read timeout applies
-    /// ([`NetHost::set_read_timeout`]).
-    ///
-    /// A zero one waits for none, as io-free asks: the plaintext a TLS
-    /// session already holds comes first, then the socket is read without
-    /// blocking, and finding nothing answers [`NetError::TimedOut`] at
-    /// once. The socket is put back to blocking once read; when it cannot
-    /// be, the read is answered as it came, its bytes kept, and the stream
-    /// is dropped, its next request failing.
-    ///
-    /// The socket keeps the timeout of its last read, set again only when
-    /// a read asks another.
-    ///
-    /// Under rustls, what the session sends while reading (an alert
-    /// refusing a TLS 1.2 renegotiation) waits the write timeout at most,
-    /// a write failing there dropping the stream as [`NetHost::write`] does.
-    /// Under native-tls, what the platform library sends while reading
-    /// waits it too, a write timing out there failing the read.
+    /// Each socket read waits `timeout` at most, else the host's read
+    /// timeout. A zero timeout never blocks: it takes what a TLS session or
+    /// the socket already holds, else answers [`NetError::TimedOut`].
     pub fn read(
         &mut self,
         handle: Handle,
@@ -214,15 +147,6 @@ impl NetHost {
     }
 
     /// Writes `bytes` whole, ciphering when the stream is secured.
-    ///
-    /// The coroutine reads the reply once its write is answered, so every
-    /// byte is on the socket before this returns.
-    ///
-    /// Under a write timeout ([`NetHost::set_write_timeout`]), each socket
-    /// write waits that long at most, and a write timing out drops the
-    /// stream. A socket write a signal interrupted is written again, and
-    /// over a plain or a rustls stream so is one answering not ready
-    /// before its deadline, no byte being sent twice.
     pub fn write(&mut self, handle: Handle, bytes: &[u8]) -> Result<(), NetError> {
         let i = self.index(handle)?;
         let transport = &mut self.streams[i].transport;
@@ -239,7 +163,7 @@ impl NetHost {
         }
     }
 
-    /// Drops a stream or a datagram socket, closing it.
+    /// Closes a stream or a datagram socket.
     pub fn close(&mut self, handle: Handle) -> Result<(), NetError> {
         if let Some(i) = self.datagrams.iter().position(|d| d.handle == handle) {
             self.datagrams.swap_remove(i);
@@ -251,15 +175,11 @@ impl NetHost {
         Ok(())
     }
 
-    /// Answers one request of io-free's network group with the method
-    /// matching it, forgetting a stream's read buffer when it closes.
+    /// Answers a request of io-free's network group, dropping a stream's
+    /// read buffer on close.
     ///
-    /// A read asking no timeout takes the host's read timeout
-    /// ([`NetHost::set_read_timeout`]), as [`NetHost::read`] does.
-    ///
-    /// For a vocabulary embedding the group as `Net(group
-    /// io_free::net_group)`, its arm is `Yield::Net(ask) =>
-    /// host.answer(ask, answer)`.
+    /// For a vocabulary entry `Net(group io_free::net_group)`, its arm is
+    /// `Yield::Net(ask) => host.answer(ask, answer)`.
     pub fn answer<V: NetIo, B: HostBuffers>(
         &mut self,
         ask: NetYield,
@@ -315,15 +235,15 @@ impl NetHost {
     }
 }
 
-impl Default for NetHost {
+impl Default for NetHostStd {
     /// A host whose profile 0 takes the default TLS and proxy.
     fn default() -> Self {
         Self::new(Tls::default(), Proxy::default())
     }
 }
 
-/// The network settings of one profile, with the rustls configurations
-/// its handshakes built, one per ALPN list.
+/// The settings of one profile, with the rustls configurations built for
+/// it, one per ALPN list.
 #[derive(Debug)]
 struct NetSettings {
     #[cfg_attr(
@@ -340,8 +260,8 @@ struct NetSettings {
     rustls: BTreeMap<Vec<String>, Arc<rustls::ClientConfig>>,
 }
 
-/// One stream: its transport, the host it connected to, the only name an
-/// upgrade may verify, and the profile whose TLS an upgrade uses.
+/// A stream: its transport, the host it connected to (the only name an
+/// upgrade may verify) and its profile.
 #[derive(Debug)]
 struct NetStream {
     handle: Handle,
@@ -350,8 +270,7 @@ struct NetStream {
     profile: NetProfile,
 }
 
-/// The settings `profiles` hold for `profile`, a request naming another
-/// failing.
+/// The settings of `profile`, an unknown one failing.
 fn settings(
     profiles: &mut BTreeMap<NetProfile, NetSettings>,
     profile: NetProfile,
@@ -372,8 +291,8 @@ mod tests {
     use io_free::net::{Handle, connect::NetProfile};
 
     use crate::{
-        net::{
-            NetHost, NetStream,
+        net::std::{
+            NetHostStd, NetStream,
             socket::{NetRawSocket, NetSocket, NetSocketWait},
             transport::NetTransport,
         },
@@ -382,7 +301,7 @@ mod tests {
     };
 
     /// A plain stream of `host` to a loopback peer, and the peer's end.
-    fn plain_pair(host: &mut NetHost) -> TcpStream {
+    fn plain_pair(host: &mut NetHostStd) -> TcpStream {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (peer, _) = listener.accept().unwrap();
@@ -402,7 +321,7 @@ mod tests {
     /// the bytes it read, and fails its next request.
     #[test]
     fn a_failed_restore_keeps_the_bytes_read() {
-        let mut host = NetHost::new(Tls::default(), Proxy::None);
+        let mut host = NetHostStd::new(Tls::default(), Proxy::None);
         let mut peer = plain_pair(&mut host);
         peer.write_all(b"hello").unwrap();
 
@@ -420,10 +339,9 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::NotConnected);
     }
 
-    /// Under rustls, a record the session sends while reading (here the
-    /// ClientHello of a session the peer answers with a warning alert)
-    /// waits the write timeout at most: a peer reading nothing fails the
-    /// read within it, and the stream is dropped.
+    /// Under rustls, a record the session sends while reading (the
+    /// ClientHello here) waits the write timeout at most: a peer reading
+    /// nothing fails the read within it, and the stream is dropped.
     #[cfg(feature = "rustls-ring")]
     #[test]
     fn a_write_made_by_a_tls_read_waits_the_write_timeout_at_most() {
@@ -474,7 +392,7 @@ mod tests {
             .unwrap();
 
         let socket = NetSocket::new(NetRawSocket::Tcp(socket));
-        let mut host = NetHost::new(Tls::default(), Proxy::None);
+        let mut host = NetHostStd::new(Tls::default(), Proxy::None);
         host.set_write_timeout(Some(Duration::from_millis(100)));
         host.streams.push(NetStream {
             handle: Handle(0),

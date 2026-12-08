@@ -1,11 +1,7 @@
 //! # Random
 //!
-//! The blocking std answer to io-free's random bytes.
-//!
-//! A coroutine has no source of random bytes: one needing a nonce, a
-//! boundary or a unique name asks [`RandomBytes`], and the application
-//! answers it. [`RandomHost`] is that answer for a std application: the
-//! operating system's cryptographically secure source.
+//! [`RandomHost`], the host of io-free's [`RandomBytes`], drawing from the
+//! operating system's secure source. It needs no runtime.
 
 use getrandom::fill;
 use io_free::{
@@ -16,26 +12,13 @@ use io_free::{
 };
 use log::trace;
 
-/// Draws the random bytes an application's coroutines ask for from the
-/// operating system's secure source.
+/// Draws the random bytes an application's coroutines ask for.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RandomHost;
 
 impl RandomHost {
-    /// Draws exactly `len` bytes, none for a zero `len`.
-    ///
-    /// A source failing is [`RandomError::Failed`], its error kept as the
-    /// source: no weaker source is tried.
-    pub fn bytes(&self, len: usize) -> Result<Vec<u8>, RandomError> {
-        trace!("draw {len} random bytes");
-
-        let mut bytes = vec![0; len];
-        fill(&mut bytes).map_err(RandomError::failed)?;
-
-        Ok(bytes)
-    }
-
-    /// Answers a [`RandomBytes`] of `len` bytes with [`Self::bytes`].
+    /// Answers a [`RandomBytes`] of `len` bytes, a failing source being
+    /// [`RandomError::Failed`]: no weaker source is tried.
     ///
     /// For a vocabulary entry `Random(RandomBytes)`, its arm is
     /// `Yield::Random(len) => host.answer_bytes(len, answer)`.
@@ -45,5 +28,15 @@ impl RandomHost {
         answer: Answer<'_, V, B>,
     ) {
         answer.reply(V::reply(self.bytes(len)));
+    }
+
+    /// Draws exactly `len` bytes.
+    fn bytes(&self, len: usize) -> Result<Vec<u8>, RandomError> {
+        trace!("draw {len} random bytes");
+
+        let mut bytes = vec![0; len];
+        fill(&mut bytes).map_err(RandomError::failed)?;
+
+        Ok(bytes)
     }
 }

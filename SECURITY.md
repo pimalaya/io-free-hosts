@@ -9,4 +9,4 @@
 
 ## Reporting a Vulnerability
 
-https://github.com/pimalaya/stream/issues
+https://github.com/pimalaya/io-free-hosts/issues

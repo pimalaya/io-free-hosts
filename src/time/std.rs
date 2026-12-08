@@ -1,12 +1,8 @@
-//! # Time
+//! # Time std
 //!
-//! The blocking std answers to the io-free time requests.
-//!
-//! A coroutine has no clock: it asks [`TimeNow`] and [`TimeSleep`], and
-//! the application answers them. [`TimeHost`] is that answer for a
-//! blocking std application: a monotonic clock counted from the host's
-//! creation, and sleeps an application may interrupt from another thread
-//! by raising a shared flag.
+//! [`TimeHostStd`], the blocking host of io-free's [`TimeNow`] and
+//! [`TimeSleep`]: a monotonic clock, and sleeps another thread may
+//! interrupt.
 //!
 //! [`TimeNow`]: io_free::time::TimeNow
 //! [`TimeSleep`]: io_free::time::TimeSleep
@@ -28,20 +24,18 @@ use io_free::{
 };
 use log::trace;
 
-/// The shortest step between two looks at the interruption flag: a zero
-/// step would never sleep.
+/// The shortest step between two looks at the interruption flag.
 const TIME_MIN_POLL: Duration = Duration::from_millis(1);
 
 /// The clock and the sleeps of an application's coroutines.
 #[derive(Clone, Debug)]
-pub struct TimeHost {
+pub struct TimeHostStd {
     origin: Instant,
     interrupt: Option<(Arc<AtomicBool>, Duration)>,
 }
 
-impl TimeHost {
-    /// Creates a host whose clock starts now and whose sleeps run to their
-    /// end.
+impl TimeHostStd {
+    /// Creates a host whose clock starts now.
     pub fn new() -> Self {
         Self {
             origin: Instant::now(),
@@ -49,11 +43,8 @@ impl TimeHost {
         }
     }
 
-    /// Creates a host whose clock starts now and whose sleeps stop at
-    /// [`TimeInterrupted`] once `flag` is raised.
-    ///
-    /// A sleep looks at the flag before it starts, then every `poll` (1 ms
-    /// at least), which bounds how late it sees the flag raised.
+    /// Creates a host whose sleeps stop at [`TimeInterrupted`] once `flag`
+    /// is raised, looked at every `poll` (1 ms at least).
     pub fn interruptible(flag: Arc<AtomicBool>, poll: Duration) -> Self {
         Self {
             origin: Instant::now(),
@@ -61,20 +52,16 @@ impl TimeHost {
         }
     }
 
-    /// The time since this host was created, on a monotonic clock: only
-    /// the difference between two answers means something.
+    /// The time since this host was created, on a monotonic clock.
     pub fn now(&self) -> Duration {
         self.origin.elapsed()
     }
 
-    /// Sleeps `duration`, unless the interruption flag is raised before or
-    /// during it.
+    /// Sleeps `duration`, unless the interruption flag is raised.
     ///
-    /// Any duration is taken, [`Duration::MAX`] included: a plain sleep
-    /// hands the whole duration to [`thread::sleep`]; an interruptible one
-    /// sleeps in steps to a deadline on the monotonic clock, so the little
-    /// each step oversleeps never adds up, and counts its steps down
-    /// instead when the deadline is past what the clock holds.
+    /// Any duration is taken, [`Duration::MAX`] included. An interruptible
+    /// sleep steps to a deadline, so the oversleep of each step never adds
+    /// up.
     pub fn sleep(&self, duration: Duration) -> Result<(), TimeInterrupted> {
         trace!("sleep {duration:?}");
 
@@ -130,7 +117,7 @@ impl TimeHost {
     }
 }
 
-impl Default for TimeHost {
+impl Default for TimeHostStd {
     fn default() -> Self {
         Self::new()
     }

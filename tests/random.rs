@@ -1,8 +1,7 @@
 //! # Random
 //!
-//! `RandomHost`: exactly the bytes asked, drawn from the operating
-//! system's secure source, and a coroutine answered through
-//! `answer_bytes`.
+//! `RandomHost` through `answer_bytes`: exactly the bytes asked, drawn from
+//! the operating system's secure source.
 
 #![cfg(feature = "random")]
 
@@ -15,7 +14,9 @@ use io_free::{
     random::{RandomBytes, RandomError},
     vocab,
 };
-use pimalaya_stream::random::RandomHost;
+use io_free_hosts::random::RandomHost;
+
+const IO: Io<App> = Io::new();
 
 vocab! {
     App, AppYield, AppOutput {
@@ -23,21 +24,37 @@ vocab! {
     }
 }
 
+/// Runs `coroutine` to its end, answering it with [`RandomHost`].
+fn run<T>(coroutine: impl Future<Output = T>) -> T {
+    let coroutine = pin!(coroutine);
+    let mut pump = Pump::<App, _, _>::new(coroutine, ReadBufferNone::default());
+
+    loop {
+        match pump.resume() {
+            PumpState::Yielded {
+                request: AppYield::Random(len),
+                answer,
+            } => RandomHost.answer_bytes(len, answer),
+            PumpState::Complete(output) => break output,
+        }
+    }
+}
+
+fn bytes(len: usize) -> Result<Vec<u8>, RandomError> {
+    run(IO.random_bytes(len))
+}
+
 #[test]
 fn the_count_asked_is_the_count_given() {
-    let host = RandomHost;
-
     for len in [1, 16, 255, 256, 257, 65_537] {
-        assert_eq!(host.bytes(len).unwrap().len(), len);
+        assert_eq!(bytes(len).unwrap().len(), len);
     }
 }
 
 #[test]
 fn two_draws_differ() {
-    let host = RandomHost;
-
-    let first = host.bytes(32).unwrap();
-    let second = host.bytes(32).unwrap();
+    let first = bytes(32).unwrap();
+    let second = bytes(32).unwrap();
 
     assert_ne!(first, second);
     assert_ne!(first, [0; 32]);
@@ -45,37 +62,19 @@ fn two_draws_differ() {
 
 #[test]
 fn zero_bytes_is_answered_empty() {
-    let host = RandomHost;
-
-    assert_eq!(host.bytes(0).unwrap(), b"");
+    assert_eq!(bytes(0).unwrap(), b"");
 }
 
 #[test]
 fn a_coroutine_is_answered_by_the_host() {
-    let host = RandomHost;
-
     let coroutine = async {
-        let io = Io::<App>::new();
-        let nonce = io.random_bytes(18).await?;
-        let none = io.random_bytes(0).await?;
-        let other = io.random_bytes(18).await?;
+        let nonce = IO.random_bytes(18).await?;
+        let none = IO.random_bytes(0).await?;
+        let other = IO.random_bytes(18).await?;
         Ok::<_, RandomError>((nonce, none, other))
     };
 
-    let coroutine = pin!(coroutine);
-    let mut pump = Pump::<App, _, _>::new(coroutine, ReadBufferNone::default());
-
-    let output = loop {
-        match pump.resume() {
-            PumpState::Yielded {
-                request: AppYield::Random(len),
-                answer,
-            } => host.answer_bytes(len, answer),
-            PumpState::Complete(output) => break output,
-        }
-    };
-
-    let (nonce, none, other) = output.unwrap();
+    let (nonce, none, other) = run(coroutine).unwrap();
     assert_eq!(nonce.len(), 18);
     assert!(none.is_empty());
     assert_ne!(nonce, other);

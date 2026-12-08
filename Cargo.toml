@@ -1,47 +1,48 @@
 [package]
-name = "pimalaya-stream"
-description = "Standard, blocking host of io-free coroutines: network with TLS and proxy, filesystem, process, time and random"
-version = "0.4.1"
+name = "io-free-hosts"
+description = "Hosts for io-free coroutines"
+version = "0.1.0"
 authors = ["Clément DOUIN (soywod) <pimalaya.org@posteo.net>"]
 rust-version = "1.92"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 categories = ["api-bindings", "network-programming"]
-keywords = ["pimalaya", "stream", "tls", "tcp", "proxy"]
+keywords = ["io-free", "host", "tls", "proxy", "pimalaya"]
 homepage = "https://pimalaya.org"
-documentation = "https://docs.rs/pimalaya-stream/latest/pimalaya_stream"
-repository = "https://github.com/pimalaya/stream"
+documentation = "https://docs.rs/io-free-hosts/latest/io_free_hosts"
+repository = "https://github.com/pimalaya/io-free-hosts"
 
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = ["rustls-ring"]
-fs = ["dep:io-free", "dep:same-file"]
-native-tls = ["net", "dep:native-tls"]
+default = ["std", "rustls-ring"]
+std = []
 net = ["dep:io-free", "dep:io-proxy", "dep:percent-encoding", "dep:secrecy", "dep:uds_windows", "dep:url", "native-tls?/alpn", "native-tls?/alpn-accept"]
+fs = ["dep:io-free", "dep:same-file"]
 process = ["dep:io-free"]
+time = ["dep:io-free"]
 random = ["dep:getrandom", "dep:io-free"]
 rustls-aws = ["net", "dep:rustls", "dep:rustls-platform-verifier", "rustls/aws-lc-rs"]
 rustls-ring = ["net", "dep:rustls", "dep:rustls-platform-verifier", "rustls/ring"]
-time = ["dep:io-free"]
+native-tls = ["net", "dep:native-tls"]
 vendored = ["native-tls?/vendored"]
 
 [[example]]
 name = "tls"
 path = "examples/tls.rs"
-required-features = ["net"]
+required-features = ["std", "net"]
 
 [[example]]
 name = "starttls"
 path = "examples/starttls.rs"
-required-features = ["net"]
+required-features = ["std", "net"]
 
 [[example]]
 name = "proxy"
 path = "examples/proxy.rs"
-required-features = ["net"]
+required-features = ["std", "net"]
 
 [dev-dependencies]
 env_logger = "0.11"

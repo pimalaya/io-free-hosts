@@ -1,27 +1,21 @@
 //! # Client certificate
 //!
 //! The client certificate over a real handshake, against an in-process
-//! rustls server that requires one, the way a mutual-TLS IMAP server
-//! does.
-//!
-//! Every certificate is generated per run: a throwaway CA, a server
-//! leaf for `localhost` and a client leaf, both signed by it. The CA is
-//! handed to the client as its extra trust anchor, which is also how a
-//! private deployment is reached in practice.
-#![cfg(feature = "rustls-ring")]
+//! rustls server requiring one. Every certificate is generated per run: a
+//! throwaway CA, which the client trusts, signing a server leaf for
+//! `localhost` and a client leaf.
 
-use std::{
-    env, fs,
-    io::{Read, Write},
-    net::TcpListener,
-    path::PathBuf,
-    sync::Arc,
-    thread,
+#![cfg(all(feature = "std", feature = "rustls-ring"))]
+
+use std::{env, fs, io::Write, net::TcpListener, path::PathBuf, sync::Arc, thread};
+
+use io_free::net::{
+    Handle, NetError,
+    connect::{NetEndpoint, NetProfile},
 };
-
-use pimalaya_stream::{
+use io_free_hosts::{
+    net::std::NetHostStd,
     proxy::Proxy,
-    stream::{Stream, TlsConnectOptions},
     tls::{Tls, TlsClient, TlsProvider, TlsServer},
 };
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
@@ -48,7 +42,7 @@ impl Drop for Pki {
 }
 
 fn pki(name: &str) -> Pki {
-    let dir = env::temp_dir().join(format!("pimalaya-stream-{name}-{}", std::process::id()));
+    let dir = env::temp_dir().join(format!("io-free-hosts-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
 
     let ca_key = KeyPair::generate().unwrap();
@@ -118,46 +112,57 @@ fn serve(pki: &Pki) -> (u16, thread::JoinHandle<Result<(), String>>) {
     (port, handle)
 }
 
-fn tls(pki: &Pki, client: bool) -> TlsConnectOptions {
-    TlsConnectOptions {
-        tls: Tls {
-            provider: Some(TlsProvider::Rustls),
-            server: Some(TlsServer {
-                cert: pki.ca.clone(),
-            }),
-            client: client.then(|| TlsClient {
-                cert: pki.client_cert.clone(),
-                key: pki.client_key.clone(),
-            }),
-            ..Default::default()
-        },
-        proxy: Proxy::None,
+/// A host trusting the CA, presenting the client certificate when
+/// `client`, and the handle of its TLS stream to the server on `port`.
+fn connect(pki: &Pki, client: bool, port: u16) -> (NetHostStd, Handle) {
+    let tls = Tls {
+        provider: Some(TlsProvider::Rustls),
+        server: Some(TlsServer {
+            cert: pki.ca.clone(),
+        }),
+        client: client.then(|| TlsClient {
+            cert: pki.client_cert.clone(),
+            key: pki.client_key.clone(),
+        }),
         ..Default::default()
-    }
+    };
+
+    let mut host = NetHostStd::new(tls, Proxy::None);
+    let endpoint = NetEndpoint::Tls {
+        host: "localhost".into(),
+        port,
+        alpn: Vec::new(),
+    };
+    let handle = host.connect(endpoint, NetProfile::default()).unwrap();
+
+    (host, handle)
 }
 
 #[test]
 fn presents_the_client_certificate() {
     let pki = pki("client");
     let (port, server) = serve(&pki);
+    let (mut host, handle) = connect(&pki, true, port);
 
-    let mut stream = Stream::connect_tls("localhost", port, tls(&pki, true)).unwrap();
     let mut buf = [0u8; 3];
-    stream.read_exact(&mut buf).unwrap();
+    let n = host.read(handle, &mut buf, None).unwrap();
 
-    assert_eq!(&buf, b"ok\n");
+    assert_eq!(&buf[..n], b"ok\n");
     server.join().unwrap().unwrap();
 }
 
+/// Under TLS 1.3 the refusal arrives on the first read, not at connect.
 #[test]
 fn without_one_the_server_refuses() {
     let pki = pki("no-client");
     let (port, server) = serve(&pki);
+    let (mut host, handle) = connect(&pki, false, port);
 
-    // NOTE: under TLS 1.3 the refusal arrives on the first read, not at connect
-    let mut stream = Stream::connect_tls("localhost", port, tls(&pki, false)).unwrap();
-    let refused = stream.read(&mut [0u8; 3]);
+    let refused = host.read(handle, &mut [0u8; 3], None);
 
-    assert!(refused.is_err(), "expected a refusal, got {refused:?}");
+    assert!(
+        matches!(refused, Err(NetError::Failed(_))),
+        "expected a refusal, got {refused:?}"
+    );
     assert!(server.join().unwrap().is_err());
 }

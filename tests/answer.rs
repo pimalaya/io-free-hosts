@@ -2,9 +2,9 @@
 //!
 //! One answer per request of io-free's network group: a coroutine over a
 //! vocabulary embedding the group connects, writes, reads its echo and
-//! closes, every request answered by `NetHost::answer`.
+//! closes, every request answered by `NetHostStd::answer`.
 
-#![cfg(feature = "net")]
+#![cfg(all(feature = "net", feature = "std"))]
 
 use std::{
     io::{BufRead, BufReader, Write},
@@ -25,7 +25,7 @@ use io_free::{
     pump::{Pump, PumpState},
     vocab,
 };
-use pimalaya_stream::{net::NetHost, proxy::Proxy, tls::Tls};
+use io_free_hosts::{net::std::NetHostStd, proxy::Proxy, tls::Tls};
 
 vocab! {
     App, AppYield, AppOutput {
@@ -79,7 +79,7 @@ async fn echo(io: Io<App>, port: u16) -> Result<(Handle, Vec<u8>), NetError> {
 #[test]
 fn every_request_of_the_group_is_answered() {
     let port = serve();
-    let mut host = NetHost::new(Tls::default(), Proxy::None);
+    let mut host = NetHostStd::new(Tls::default(), Proxy::None);
     let mut buffers = ReadBuffers::new(64, 1024);
 
     let coroutine = pin!(echo(Io::new(), port));
@@ -126,7 +126,7 @@ fn a_read_asking_none_is_answered_under_the_read_deadline() {
     let (done, wait) = mpsc::channel();
 
     thread::spawn(move || {
-        let mut host = NetHost::new(Tls::default(), Proxy::None);
+        let mut host = NetHostStd::new(Tls::default(), Proxy::None);
         host.set_read_timeout(Some(Duration::from_millis(100)));
         let mut buffers = ReadBuffers::new(64, 1024);
 

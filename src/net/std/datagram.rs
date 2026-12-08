@@ -1,12 +1,10 @@
-//! # Net datagram
+//! # Net std datagram
 //!
-//! The datagram answers of [`NetHost`]: binding a UDP socket and sending
-//! from it with std's [`UdpSocket`].
+//! The datagram answers of [`NetHostStd`] over std's [`UdpSocket`].
 //!
-//! The wait io-free receives datagrams through ([`NetWait`]) is refused:
-//! it watches several handles at once against a deadline on the host's
-//! clock and wakes on a notification of the application, which std's
-//! blocking sockets cannot do without a poller this crate does not carry.
+//! [`NetWait`] is refused: std's blocking sockets cannot watch several
+//! handles against a deadline without a poller, which this crate does not
+//! carry.
 
 use std::{
     io,
@@ -25,13 +23,11 @@ use io_free::{
 };
 use log::{debug, trace};
 
-use crate::net::NetHost;
+use crate::net::std::NetHostStd;
 
-impl NetHost {
+impl NetHostStd {
     /// Binds a UDP socket on `local`, giving its handle and the address
-    /// bound, with the port the system picked for port 0.
-    ///
-    /// Datagram sockets share the handles of streams: none is given twice.
+    /// bound (the port the system picked for port 0).
     pub fn bind(&mut self, local: SocketAddr) -> Result<NetBindData, NetError> {
         debug!("bind datagram socket");
         trace!("local: {local}");
@@ -45,8 +41,7 @@ impl NetHost {
         Ok(NetBindData { handle, local })
     }
 
-    /// Sends `datagram` to `peer` from the socket `handle`, whole or not at
-    /// all, handing the buffer back emptied.
+    /// Sends `datagram` whole to `peer`, handing the buffer back emptied.
     pub fn send_to(
         &mut self,
         handle: Handle,
@@ -74,12 +69,11 @@ impl NetHost {
         Ok(datagram)
     }
 
-    /// Answers one request of io-free's datagram group with the method
-    /// matching it, refusing [`NetWait`].
+    /// Answers a request of io-free's datagram group, refusing [`NetWait`].
     ///
-    /// For a vocabulary embedding the group as `Datagram(group
-    /// io_free::datagram_group)`, its arm is `Yield::Datagram(ask) =>
-    /// host.answer_datagram(ask, answer)`.
+    /// For a vocabulary entry `Datagram(group io_free::datagram_group)`,
+    /// its arm is `Yield::Datagram(ask) => host.answer_datagram(ask,
+    /// answer)`.
     pub fn answer_datagram<V: DatagramIo, B: HostBuffers>(
         &mut self,
         ask: DatagramYield,
@@ -94,7 +88,7 @@ impl NetHost {
                 answer.reply(<V as Yields<NetSendTo>>::reply(sent));
             }
             DatagramYield::Wait(_) => {
-                let err = "NetHost answers no wait: std sockets have no poller";
+                let err = "NetHostStd answers no wait: std sockets have no poller";
                 let err = io::Error::new(io::ErrorKind::Unsupported, err);
                 answer.fail::<NetWait>(NetError::failed(err));
             }

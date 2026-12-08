@@ -1,25 +1,14 @@
 //! # Implicit TLS
 //!
-//! One connect, one handshake, one `Read + Write`
-//! handle.
-//!
-//! [`Stream::connect_tls`] resolves the ambient proxy, opens the TCP
-//! connection and runs the handshake with the provider the enabled
-//! cargo feature selected. What comes back is an ordinary blocking
-//! stream, which is exactly what an io- protocol client asks for.
+//! A TLS stream opened and used through `NetHostStd` directly, the way a
+//! host answers a coroutine's requests.
 //!
 //! Run with: `HOST=imap.example.org PORT=993 cargo run --example tls`
 
-use std::{
-    env,
-    error::Error,
-    io::{Read, Write},
-};
+use std::{env, error::Error};
 
-use pimalaya_stream::{
-    stream::{Stream, TlsConnectOptions},
-    tls::Tls,
-};
+use io_free::net::connect::{NetEndpoint, NetProfile};
+use io_free_hosts::net::std::NetHostStd;
 
 fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
@@ -27,24 +16,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     let host = env::var("HOST")?;
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "993".into()).parse()?;
 
-    // NOTE: the defaults pick the first enabled provider and the
-    // platform trust anchors, `alpn` and `cert` being what a protocol
-    // client usually sets
-    let opts = TlsConnectOptions {
-        tls: Tls::default(),
-        ..Default::default()
+    let mut net = NetHostStd::default();
+    let endpoint = NetEndpoint::Tls {
+        host,
+        port,
+        alpn: vec!["imap".into()],
     };
-
-    let mut stream = Stream::connect_tls(&host, port, opts)?;
+    let stream = net.connect(endpoint, NetProfile::default())?;
     let mut buf = [0u8; 4096];
 
-    let n = stream.read(&mut buf)?;
+    let n = net.read(stream, &mut buf, None)?;
     print!("{}", String::from_utf8_lossy(&buf[..n]));
 
-    stream.write_all(b"a LOGOUT\r\n")?;
+    net.write(stream, b"a LOGOUT\r\n")?;
 
-    let n = stream.read(&mut buf)?;
+    let n = net.read(stream, &mut buf, None)?;
     print!("{}", String::from_utf8_lossy(&buf[..n]));
 
+    net.close(stream)?;
     Ok(())
 }

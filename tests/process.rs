@@ -1,12 +1,12 @@
 //! # Process
 //!
-//! `ProcessHost` running real programs: their input, output and exit code,
+//! `ProcessHostStd` running real programs: their input, output and exit code,
 //! and a program failing to start.
 
-#![cfg(all(feature = "process", unix))]
+#![cfg(all(feature = "process", feature = "std", unix))]
 
 use io_free::process::ProcessCommand;
-use pimalaya_stream::process::ProcessHost;
+use io_free_hosts::process::std::ProcessHostStd;
 
 fn command(argv: &[&str], stdin: &[u8]) -> ProcessCommand {
     ProcessCommand {
@@ -17,7 +17,7 @@ fn command(argv: &[&str], stdin: &[u8]) -> ProcessCommand {
 
 #[test]
 fn a_program_reads_its_input_and_reports_its_output() {
-    let host = ProcessHost::default();
+    let host = ProcessHostStd::default();
     let script = "cat; echo oops >&2; exit 3";
 
     let output = host.exec(command(&["/bin/sh", "-c", script], b"hello"));
@@ -29,7 +29,7 @@ fn a_program_reads_its_input_and_reports_its_output() {
 
 #[test]
 fn a_program_given_nothing_reads_nothing() {
-    let host = ProcessHost { terminal: false };
+    let host = ProcessHostStd { terminal: false };
 
     let output = host.exec(command(&["/bin/sh", "-c", "cat; echo done"], b""));
 
@@ -39,7 +39,7 @@ fn a_program_given_nothing_reads_nothing() {
 
 #[test]
 fn a_program_failing_to_start_says_why() {
-    let host = ProcessHost::default();
+    let host = ProcessHostStd::default();
 
     let output = host.exec(command(&["/nonexistent/program"], b""));
     assert_eq!(output.status, None);

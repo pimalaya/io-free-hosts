@@ -1,28 +1,16 @@
 //! # Proxy
 //!
-//! Proxy selection: the connect options, for a call site that carries
-//! its own proxy configuration.
-//!
-//! The options default to [`Proxy::System`], which reads `all_proxy` /
-//! `https_proxy` from the environment at dial time, honours `no_proxy`
-//! and always bypasses loopback. That is the right default for an
-//! application, and the wrong one for a call site whose proxy comes
-//! from a config file, which is the field set here.
-//!
-//! `PROXY` takes a `socks5://`, `socks5h://`, `socks://` or `http://`
-//! URL, with optional credentials; `https://` is refused, TLS to the
-//! proxy being unsupported.
+//! A TLS stream opened through the proxy `PROXY` names (`socks5://`,
+//! `socks5h://`, `socks://` or `http://`, credentials optional), else
+//! through the one the environment names.
 //!
 //! Run with:
 //! `HOST=imap.example.org PORT=993 PROXY=socks5://127.0.0.1:1080 cargo run --example proxy`
 
-use std::{env, error::Error, io::Read};
+use std::{env, error::Error};
 
-use pimalaya_stream::{
-    proxy::Proxy,
-    stream::{Stream, TlsConnectOptions},
-    tls::Tls,
-};
+use io_free::net::connect::{NetEndpoint, NetProfile};
+use io_free_hosts::{net::std::NetHostStd, proxy::Proxy, tls::Tls};
 
 fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
@@ -35,18 +23,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         Err(_) => Proxy::System,
     };
 
-    let opts = TlsConnectOptions {
-        tls: Tls::default(),
-        proxy,
-        ..Default::default()
+    let mut net = NetHostStd::new(Tls::default(), proxy);
+    let endpoint = NetEndpoint::Tls {
+        host,
+        port,
+        alpn: Vec::new(),
     };
-
-    let mut stream = Stream::connect_tls(&host, port, opts)?;
+    let stream = net.connect(endpoint, NetProfile::default())?;
 
     let mut buf = [0u8; 4096];
-    let n = stream.read(&mut buf)?;
-
+    let n = net.read(stream, &mut buf, None)?;
     print!("{}", String::from_utf8_lossy(&buf[..n]));
 
+    net.close(stream)?;
     Ok(())
 }

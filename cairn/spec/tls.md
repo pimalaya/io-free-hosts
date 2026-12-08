@@ -32,9 +32,7 @@ A consumer MAY name one extra certificate to trust in the server, as a PEM path 
 
 ### Requirement: ALPN
 
-`Stream` SHALL offer the ALPN identifiers of the rustls options during a rustls handshake when the consumer lists any, and an empty list SHALL skip ALPN negotiation. Under native-tls, `Stream` offers none.
-
-`NetHost` SHALL NOT read that list: each of its handshakes offers the identifiers its request names, under rustls and native-tls alike (see net), the `net` feature turning on the ALPN support of native-tls. Protocol crates ship their own default identifiers.
+The TLS settings SHALL hold no ALPN list: each handshake offers the identifiers its request names, under rustls and native-tls alike (see net), the `net` feature turning on the ALPN support of native-tls, and an empty list skips ALPN negotiation. Protocol crates ship their own default identifiers.
 
 ### Requirement: Client certificate
 
@@ -49,9 +47,9 @@ Both backends SHALL present it. Under native-tls the key SHALL be PKCS#8; under 
 
 ### Requirement: One rustls configuration per profile
 
-Under rustls, `NetHost` SHALL build the client configuration of a profile (crypto provider, trust, client certificate) at its first handshake offering a given ALPN list, and SHALL share it with the next handshakes of that profile offering the same list, so the TLS sessions it remembers are resumed between the connections of one host and the platform verifier is built once. `NetHost::set_profile` SHALL drop the configurations of the profile it sets: a server or client certificate file changed on disk is read again only after it. A configuration failing to build is not kept, the next handshake building it again.
+Under rustls, `NetHostStd` SHALL build the client configuration of a profile (crypto provider, trust, client certificate) at its first handshake offering a given ALPN list, and SHALL share it with the next handshakes of that profile offering the same list, so the TLS sessions it remembers are resumed between the connections of one host and the platform verifier is built once. `NetHostStd::set_profile` SHALL drop the configurations of the profile it sets: a server or client certificate file changed on disk is read again only after it. A configuration failing to build is not kept, the next handshake building it again.
 
-Under native-tls the connector is built, and the files read, at each handshake, as `Stream` does under both providers.
+Under native-tls the connector is built, and the files read, at each handshake.
 
 #### Scenario: Two handshakes of one profile
 - GIVEN a host and one of its profiles
@@ -60,8 +58,8 @@ Under native-tls the connector is built, and the files read, at each handshake, 
 
 ### Requirement: Server certificate
 
-A host accepting TLS as the server SHALL name its certificate in `TlsAccept`: a PEM certificate path, which MAY carry the intermediates after the leaf, a PEM private key path, and the provider and rustls crypto, falling back as `Tls` does. Under native-tls the key SHALL be PKCS#8; under rustls PKCS#1 and SEC1 keys SHALL be read too. Under rustls, `NetHost` SHALL build the server configuration at the first accept offering a given ALPN list and share it with the next accepts offering the same list; `NetHost::set_tls_accept` SHALL drop them. Under native-tls the acceptor is built, and the files read, at each accept.
+A host accepting TLS as the server SHALL name its certificate in `TlsAccept`: a PEM certificate path, which MAY carry the intermediates after the leaf, a PEM private key path, and the provider and rustls crypto, falling back as `Tls` does. Under native-tls the key SHALL be PKCS#8; under rustls PKCS#1 and SEC1 keys SHALL be read too. Under rustls, `NetHostStd` SHALL build the server configuration at the first accept offering a given ALPN list and share it with the next accepts offering the same list; `NetHostStd::set_tls_accept` SHALL drop them. Under native-tls the acceptor is built, and the files read, at each accept.
 
 ### Requirement: Errors
 
-Setting up a TLS session SHALL fail with `TlsError`, a type of this crate written by hand: a provider not compiled in (`MissingFeature`, naming the cargo features), a file that cannot be read (`Read`, naming it, the `io::Error` its source), a certificate file holding none (`CertEmpty`), a file that is not PEM, a server name that is not one, and the provider's own error as the source of `Rustls` or `NativeTls`.
+Building a provider's configuration SHALL fail with `tls::error::TlsError`, a type of this crate written by hand: a provider not compiled in (`MissingFeature`, naming the cargo features), a file that cannot be read (`Read`, naming it, the `io::Error` its source), a certificate file holding none (`CertEmpty`), a file that is not PEM (`Pem`), and the provider's own error as the source of `Rustls` or `NativeTls`. A host answers it to the coroutine inside `NetError::Failed`.

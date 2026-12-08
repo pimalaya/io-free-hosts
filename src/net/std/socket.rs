@@ -1,8 +1,8 @@
-//! # Socket
+//! # Net std socket
 //!
-//! The kernel object under each stream of [`NetHost`](crate::net::NetHost),
-//! the timeouts it carries, and how long a request waits on it: the retry
-//! loop every socket operation of [`crate::net`] goes through.
+//! The kernel object under each stream of
+//! [`NetHostStd`](crate::net::std::NetHostStd), the timeouts it carries,
+//! and the retry loop every socket operation goes through.
 
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
@@ -17,19 +17,18 @@ use log::debug;
 #[cfg(windows)]
 use uds_windows::UnixStream;
 
-/// The shortest timeout a socket takes, standing for a shorter one; a
-/// zero read timeout reads without blocking instead.
+/// The shortest timeout a socket takes, standing for a shorter one.
 const NET_MIN_TIMEOUT: Duration = Duration::from_micros(1);
 
-/// The pause before asking again a socket that was not ready before its
-/// deadline, doubled each time up to [`NET_BACKOFF_MAX`].
+/// The first pause before asking a socket not ready again, doubled up to
+/// [`NET_BACKOFF_MAX`].
 const NET_BACKOFF_MIN: Duration = Duration::from_millis(1);
 
-/// The longest pause between two attempts on a socket that is not ready.
+/// The longest pause between two attempts on a socket not ready.
 const NET_BACKOFF_MAX: Duration = Duration::from_millis(250);
 
-/// The kernel object a stream sits on, with the read and write timeouts
-/// it carries, set again only when a request wants others.
+/// The kernel object a stream sits on, with the timeouts it carries, set
+/// again only when a request wants others.
 #[derive(Debug)]
 pub(super) struct NetSocket {
     pub(super) raw: NetRawSocket,
@@ -47,8 +46,8 @@ impl NetSocket {
         }
     }
 
-    /// Wraps a TCP socket opened under the connect timeout `timeout`,
-    /// which a proxy left on it or not: it carries it after.
+    /// Wraps a TCP socket opened under the connect timeout `timeout`, which
+    /// it carries after.
     pub(super) fn opened(tcp: TcpStream, timeout: Option<Duration>) -> io::Result<Self> {
         if timeout.is_some() {
             tcp.set_read_timeout(timeout)?;
@@ -64,7 +63,7 @@ impl NetSocket {
 
     /// Wraps a TCP socket the application opened, with the timeouts it
     /// carries.
-    pub(super) fn adopted(tcp: TcpStream) -> io::Result<Self> {
+    pub(super) fn attached(tcp: TcpStream) -> io::Result<Self> {
         Ok(Self {
             read_timeout: tcp.read_timeout()?,
             write_timeout: tcp.write_timeout()?,
@@ -79,8 +78,7 @@ impl NetSocket {
         }
     }
 
-    /// Gives the socket the read timeout `wait` asks, unless it carries
-    /// it already or `wait` leaves its timeouts alone.
+    /// Gives the socket the read timeout `wait` asks, when it changes.
     pub(super) fn wait_read(&mut self, wait: NetSocketWait) -> io::Result<()> {
         let timeout = match wait {
             NetSocketWait::Never => return Ok(()),
@@ -100,8 +98,7 @@ impl NetSocket {
         Ok(())
     }
 
-    /// Gives the socket the write timeout `wait` asks, as
-    /// [`NetSocket::wait_read`] does its read timeout.
+    /// Gives the socket the write timeout `wait` asks, when it changes.
     pub(super) fn wait_write(&mut self, wait: NetSocketWait) -> io::Result<()> {
         let timeout = match wait {
             NetSocketWait::Never => return Ok(()),
@@ -177,8 +174,7 @@ pub(super) enum NetSocketWait {
 }
 
 impl NetSocketWait {
-    /// The wait of a request starting now: `timeout`, at least
-    /// [`NET_MIN_TIMEOUT`], or as long as the peer takes with none.
+    /// The wait of a request starting now, for ever without `timeout`.
     pub(super) fn within(timeout: Option<Duration>) -> Self {
         match timeout {
             Some(timeout) => Self::Until {
@@ -197,8 +193,7 @@ impl NetSocketWait {
         }
     }
 
-    /// The wait of a write a read under this wait makes, starting now:
-    /// `timeout`, or none when the read waits for none.
+    /// The wait of a write made while reading under this wait.
     #[cfg(any(
         feature = "rustls-aws",
         feature = "rustls-ring",
@@ -217,13 +212,11 @@ impl NetSocketWait {
         matches!(self, Self::Until { .. })
     }
 
-    /// Runs the socket operation `op` until it answers, giving it the wait
-    /// its socket is to take: this one first, then the time left.
+    /// Runs `op` until it answers, giving it this wait, then the time left.
     ///
-    /// An operation a signal interrupted runs again. One answering not
-    /// ready before the deadline runs again after a pause, and at or past
-    /// the deadline fails with [`io::ErrorKind::TimedOut`]; without a
-    /// deadline its answer stands.
+    /// An interrupted operation runs again. One not ready runs again after
+    /// a pause until the deadline, then fails as [`io::ErrorKind::TimedOut`];
+    /// without a deadline its answer stands.
     pub(super) fn retry<T>(self, mut op: impl FnMut(Self) -> io::Result<T>) -> io::Result<T> {
         let mut wait = self;
         let mut backoff = NET_BACKOFF_MIN;
@@ -265,8 +258,8 @@ pub(super) fn socket_timeout(timeout: Duration) -> Duration {
     timeout.max(NET_MIN_TIMEOUT)
 }
 
-/// Whether `err` is a socket timeout passing: it reads as
-/// [`io::ErrorKind::TimedOut`] or, on Unix, [`io::ErrorKind::WouldBlock`].
+/// Whether `err` is a socket timeout passing: `TimedOut`, or `WouldBlock`
+/// on Unix.
 pub(super) fn is_timeout(err: &io::Error) -> bool {
     matches!(
         err.kind(),
@@ -281,7 +274,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use crate::net::socket::NetSocketWait;
+    use crate::net::std::socket::NetSocketWait;
 
     /// A socket operation a signal interrupted runs again, whatever the
     /// wait.

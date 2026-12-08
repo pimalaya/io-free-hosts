@@ -1,12 +1,12 @@
 //! # Filesystem
 //!
-//! `FsHost` against a temporary directory: every request of io-free's
-//! filesystem group, its failures, the files it holds open, and a
-//! coroutine answered whole by `FsHost::answer`.
+//! `FsHostStd` against a temporary directory, every request going through
+//! `FsHostStd::answer`: the requests of io-free's filesystem group, their
+//! failures, the files the host holds open, and a whole coroutine.
 
-#![cfg(feature = "fs")]
+#![cfg(all(feature = "fs", feature = "std"))]
 
-use std::{error::Error, fs, io, path::Path, pin::pin};
+use std::{error::Error, fs, fs::File, io, path::Path, pin::pin};
 
 use io_free::{
     buffer::ReadBuffer,
@@ -17,18 +17,116 @@ use io_free::{
             FsFileReadRangeParams, FsFileTruncateParams, FsFileWriteMode, FsFileWriteParams,
             FsFileWriteRangeParams,
         },
-        path::FsKind,
+        path::{FsKind, FsMeta},
     },
     io::Io,
     pump::{Pump, PumpState},
     vocab,
 };
-use pimalaya_stream::fs::FsHost;
+use io_free_hosts::fs::std::FsHostStd;
 use tempfile::tempdir;
+
+const IO: Io<App> = Io::new();
 
 vocab! {
     App, AppYield, AppOutput {
         Fs(group io_free::fs_group),
+    }
+}
+
+/// A host answering each request through [`FsHostStd::answer`], one
+/// coroutine of one request per call.
+struct Host(FsHostStd);
+
+impl Host {
+    fn new() -> Self {
+        Self(FsHostStd::new())
+    }
+
+    fn hold(&mut self, path: &str) -> Result<&File, FsError> {
+        self.0.hold(path)
+    }
+
+    fn release(&mut self, path: &str) -> bool {
+        self.0.release(path)
+    }
+
+    /// Runs `request` to its end, answering it with the host.
+    fn ask<T>(&mut self, request: impl Future<Output = T>) -> T {
+        let request = pin!(request);
+        let mut pump = Pump::<App, _, _>::new(request, ReadBuffer::new(4, 64));
+
+        loop {
+            match pump.resume() {
+                PumpState::Yielded {
+                    request: AppYield::Fs(ask),
+                    answer,
+                } => self.0.answer(ask, answer),
+                PumpState::Complete(output) => break output,
+            }
+        }
+    }
+
+    fn file_read(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
+        self.ask(IO.file_read(path))
+    }
+
+    fn file_write(&mut self, params: &FsFileWriteParams) -> Result<(), FsError> {
+        self.ask(IO.file_write(params.clone()))
+    }
+
+    fn file_read_range(&mut self, params: &FsFileReadRangeParams) -> Result<Vec<u8>, FsError> {
+        let request = IO.file_read_range(params.path.clone(), params.offset, params.len);
+        self.ask(request)
+    }
+
+    fn file_write_range(&mut self, params: &FsFileWriteRangeParams) -> Result<(), FsError> {
+        let request = IO.file_write_range(params.path.clone(), params.offset, params.bytes.clone());
+        self.ask(request)
+    }
+
+    fn file_truncate(&mut self, params: &FsFileTruncateParams) -> Result<(), FsError> {
+        self.ask(IO.file_truncate(params.path.clone(), params.len))
+    }
+
+    fn file_remove(&mut self, path: &str) -> Result<(), FsError> {
+        self.ask(IO.file_remove(path))
+    }
+
+    fn file_copy(&mut self, from: &str, to: &str) -> Result<u64, FsError> {
+        self.ask(IO.file_copy(from, to))
+    }
+
+    fn file_sync(&mut self, path: &str) -> Result<(), FsError> {
+        self.ask(IO.file_sync(path))
+    }
+
+    fn dir_read(&mut self, path: &str) -> Result<Vec<FsDirEntry>, FsError> {
+        self.ask(IO.dir_read(path))
+    }
+
+    fn dir_create(&mut self, path: &str) -> Result<(), FsError> {
+        self.ask(IO.dir_create(path))
+    }
+
+    fn dir_remove(&mut self, params: &FsDirRemoveParams) -> Result<(), FsError> {
+        self.ask(IO.dir_remove(params.path.clone(), params.recursive))
+    }
+
+    fn dir_sync(&mut self, path: &str) -> Result<(), FsError> {
+        self.ask(IO.dir_sync(path))
+    }
+
+    fn path_rename(&mut self, from: &str, to: &str) -> Result<(), FsError> {
+        self.ask(IO.path_rename(from, to))
+    }
+
+    fn path_meta(&mut self, path: &str) -> Result<FsMeta, FsError> {
+        self.ask(IO.path_meta(path))
+    }
+
+    fn path_canonicalize(&mut self, path: &str) -> Result<String, FsError> {
+        self.ask(IO.path_canonicalize(path))
     }
 }
 
@@ -82,7 +180,7 @@ fn stale<T>(result: &Result<T, FsError>) -> bool {
 fn a_file_is_written_whole_as_its_mode_says() {
     let dir = tempdir().unwrap();
     let path = at(dir.path(), "file");
-    let host = FsHost::new();
+    let mut host = Host::new();
 
     let err = host.file_write(&write(&path, b"x", FsFileWriteMode::Truncate));
     assert!(matches!(err, Err(FsError::NotFound)));
@@ -116,7 +214,7 @@ fn a_private_file_is_its_owner_alone() {
 
     let dir = tempdir().unwrap();
     let path = at(dir.path(), "private");
-    let host = FsHost::new();
+    let mut host = Host::new();
 
     let mut params = write(&path, b"secret", FsFileWriteMode::CreateNew);
     params.private = true;
@@ -130,7 +228,7 @@ fn a_private_file_is_its_owner_alone() {
 fn a_range_is_read_and_written_at_its_offset() {
     let dir = tempdir().unwrap();
     let path = at(dir.path(), "mbox");
-    let host = FsHost::new();
+    let mut host = Host::new();
     fs::write(&path, b"0123456789").unwrap();
 
     assert_eq!(
@@ -172,7 +270,7 @@ fn a_range_is_read_and_written_at_its_offset() {
 fn a_directory_lists_its_entries_with_their_kind() {
     let dir = tempdir().unwrap();
     let root = at(dir.path(), "root");
-    let host = FsHost::new();
+    let mut host = Host::new();
 
     assert!(matches!(host.dir_read(&root), Err(FsError::NotFound)));
 
@@ -219,7 +317,7 @@ fn a_directory_lists_its_entries_with_their_kind() {
 fn a_directory_is_removed_empty_or_whole() {
     let dir = tempdir().unwrap();
     let root = at(dir.path(), "root");
-    let mut host = FsHost::new();
+    let mut host = Host::new();
 
     host.dir_create(&format!("{root}/sub")).unwrap();
     fs::write(format!("{root}/sub/file"), b"x").unwrap();
@@ -246,7 +344,7 @@ fn a_path_is_renamed_copied_removed_and_described() {
     let a = at(dir.path(), "a");
     let b = at(dir.path(), "b");
     let c = at(dir.path(), "c");
-    let mut host = FsHost::new();
+    let mut host = Host::new();
     fs::write(&a, b"hello").unwrap();
 
     let meta = host.path_meta(&a).unwrap();
@@ -286,7 +384,7 @@ fn a_path_refused_is_permission_denied() {
 
     let dir = tempdir().unwrap();
     let locked = at(dir.path(), "locked");
-    let host = FsHost::new();
+    let mut host = Host::new();
 
     fs::create_dir(&locked).unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
@@ -300,7 +398,7 @@ fn a_path_refused_is_permission_denied() {
 #[test]
 fn a_failure_keeps_the_io_error_whole() {
     let dir = tempdir().unwrap();
-    let host = FsHost::new();
+    let mut host = Host::new();
 
     let err = host.file_read(&root(dir.path())).unwrap_err();
     assert!(matches!(err, FsError::Failed(_)));
@@ -316,7 +414,7 @@ fn a_held_file_answers_every_request_on_its_path() {
     let dir = tempdir().unwrap();
     let path = at(dir.path(), "mbox");
     let moved = at(dir.path(), "moved");
-    let mut host = FsHost::new();
+    let mut host = Host::new();
 
     assert!(matches!(host.hold(&path), Err(FsError::NotFound)));
 
@@ -361,7 +459,7 @@ fn a_held_file_follows_its_rename_and_goes_with_its_removal() {
     let dir = tempdir().unwrap();
     let a = at(dir.path(), "a");
     let b = at(dir.path(), "b");
-    let mut host = FsHost::new();
+    let mut host = Host::new();
 
     fs::write(&a, b"one").unwrap();
     host.hold(&a).unwrap();
@@ -396,7 +494,7 @@ fn a_held_file_answers_every_spelling_of_its_path() {
     let dir = tempdir().unwrap();
     let root = root(dir.path());
     let path = at(dir.path(), "mbox");
-    let mut host = FsHost::new();
+    let mut host = Host::new();
 
     fs::write(&path, b"held").unwrap();
     symlink(&root, at(dir.path(), "link")).unwrap();
@@ -443,7 +541,7 @@ fn a_failed_removal_keeps_the_file_held() {
     let path = at(&sub, "mbox");
     fs::write(&path, b"held").unwrap();
 
-    let mut host = FsHost::new();
+    let mut host = Host::new();
     host.hold(&path).unwrap();
 
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o500)).unwrap();
@@ -470,7 +568,7 @@ fn a_failed_recursive_removal_keeps_the_file_held() {
     let path = at(&sub, "mbox");
     fs::write(&path, b"held").unwrap();
 
-    let mut host = FsHost::new();
+    let mut host = Host::new();
     host.hold(&path).unwrap();
 
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o500)).unwrap();
@@ -488,7 +586,7 @@ fn a_rename_onto_itself_keeps_the_file_held() {
     let path = at(dir.path(), "mbox");
     fs::write(&path, b"held").unwrap();
 
-    let mut host = FsHost::new();
+    let mut host = Host::new();
     host.hold(&path).unwrap();
     host.path_rename(&path, &path).unwrap();
 
@@ -505,7 +603,7 @@ fn a_held_file_removed_outside_leaves_its_path_stale() {
     let path = at(dir.path(), "mbox");
     fs::write(&path, b"held").unwrap();
 
-    let mut host = FsHost::new();
+    let mut host = Host::new();
     host.hold(&path).unwrap();
     fs::remove_file(&path).unwrap();
 
@@ -537,7 +635,7 @@ fn a_held_path_replaced_behind_the_host_reaches_no_other_file() {
     fs::hard_link(&path, &link).unwrap();
     fs::write(&other, b"other").unwrap();
 
-    let mut host = FsHost::new();
+    let mut host = Host::new();
     host.hold(&path).unwrap();
     fs::write(&new, b"replacement").unwrap();
     fs::rename(&new, &path).unwrap();
@@ -589,7 +687,7 @@ fn a_held_file_follows_its_parent_renamed() {
     fs::create_dir(&d).unwrap();
     fs::write(format!("{d}/m"), b"held").unwrap();
 
-    let mut host = FsHost::new();
+    let mut host = Host::new();
     host.hold(&format!("{d}/m")).unwrap();
     host.path_rename(&d, &e).unwrap();
 
@@ -610,7 +708,7 @@ fn a_held_file_goes_with_its_parent_removed_by_another_spelling() {
     let held = format!("{d}/m");
     fs::write(&held, b"held").unwrap();
 
-    let mut host = FsHost::new();
+    let mut host = Host::new();
     host.hold(&held).unwrap();
 
     let spelling = format!("{}//d", root(dir.path()));
@@ -628,7 +726,7 @@ fn a_file_as_parent_is_not_found() {
     let dir = tempdir().unwrap();
     let file = at(dir.path(), "f");
     fs::write(&file, b"x").unwrap();
-    let host = FsHost::new();
+    let mut host = Host::new();
 
     let meta = host.path_meta(&format!("{file}/cur"));
     assert!(matches!(meta, Err(FsError::NotFound)), "{meta:?}");
@@ -647,7 +745,7 @@ fn a_file_copied_onto_itself_is_refused() {
     let file = at(dir.path(), "a");
     let spelling = format!("{}/./a", root(dir.path()));
     fs::write(&file, b"hello").unwrap();
-    let mut host = FsHost::new();
+    let mut host = Host::new();
 
     let refused = |copied: Result<u64, FsError>| {
         let Err(FsError::Failed(err)) = copied else {
@@ -681,7 +779,7 @@ fn a_copy_onto_a_held_file_takes_the_source_permissions() {
     fs::set_permissions(&from, fs::Permissions::from_mode(0o640)).unwrap();
     fs::set_permissions(&to, fs::Permissions::from_mode(0o600)).unwrap();
 
-    let mut host = FsHost::new();
+    let mut host = Host::new();
     host.hold(&to).unwrap();
     assert_eq!(host.file_copy(&from, &to).unwrap(), 5);
 
@@ -700,7 +798,7 @@ fn a_lossy_name_may_name_another_file() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join(OsStr::from_bytes(b"a\xff")), b"bytes").unwrap();
     fs::write(dir.path().join("a\u{fffd}"), b"other").unwrap();
-    let host = FsHost::new();
+    let mut host = Host::new();
 
     let entries = host.dir_read(&root(dir.path())).unwrap();
     let names: Vec<_> = entries.iter().map(|entry| entry.name.clone()).collect();
@@ -743,22 +841,9 @@ async fn session(io: Io<App>, dir: String) -> Result<(Vec<u8>, u64, Vec<FsDirEnt
 #[test]
 fn a_coroutine_is_answered_whole_by_the_host() {
     let dir = tempdir().unwrap();
-    let mut host = FsHost::new();
+    let mut host = Host::new();
 
-    let coroutine = pin!(session(Io::<App>::new(), root(dir.path())));
-    let mut pump = Pump::<App, _, _>::new(coroutine, ReadBuffer::new(4, 64));
-
-    let output = loop {
-        match pump.resume() {
-            PumpState::Yielded {
-                request: AppYield::Fs(ask),
-                answer,
-            } => host.answer(ask, answer),
-            PumpState::Complete(output) => break output,
-        }
-    };
-
-    let (whole, lens, entries) = output.unwrap();
+    let (whole, lens, entries) = host.ask(session(IO, root(dir.path()))).unwrap();
     assert_eq!(whole, b"hello world");
     assert_eq!(lens, 22);
 
