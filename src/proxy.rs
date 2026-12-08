@@ -26,8 +26,8 @@ use std::{
 };
 
 use io_proxy::{
-    client::{HANDLE, IO, ProxyClientError, run},
-    http::connect::{HttpCredentials, http_connect},
+    client::{ProxyClientError, run},
+    http::connect::{HttpCredentials, HttpCredentialsError, http_connect},
     socks::v5::{
         address::{Socks5Address, Socks5AddressError},
         auth::{Socks5Credentials, Socks5CredentialsError},
@@ -113,6 +113,8 @@ pub enum ProxyError {
     Socks5Target(Socks5AddressError),
     /// The credentials could never authenticate to SOCKS5.
     Socks5Credentials(Socks5CredentialsError),
+    /// The credentials could never authenticate to an HTTP proxy.
+    HttpCredentials(HttpCredentialsError),
     /// The SOCKS5 handshake failed.
     Socks5Handshake {
         /// The target host.
@@ -196,6 +198,7 @@ impl fmt::Display for ProxyError {
             Self::Timeout(_) => f.write_str("set proxy socket timeouts"),
             Self::Socks5Target(_) => f.write_str("invalid SOCKS5 target"),
             Self::Socks5Credentials(_) => f.write_str("invalid SOCKS5 credentials"),
+            Self::HttpCredentials(_) => f.write_str("invalid HTTP proxy credentials"),
             Self::Socks5Handshake { host, port, .. } => {
                 write!(f, "socks5 handshake to {host}:{port}")
             }
@@ -216,6 +219,7 @@ impl Error for ProxyError {
             Self::Timeout(err) => Some(err),
             Self::Socks5Target(err) => Some(err),
             Self::Socks5Credentials(err) => Some(err),
+            Self::HttpCredentials(err) => Some(err),
             Self::Socks5Handshake { source, .. } | Self::HttpHandshake { source, .. } => {
                 Some(source)
             }
@@ -342,8 +346,9 @@ impl Proxy {
                 Ok(Self::Socks5 { host, port, auth })
             }
             "http" => {
-                if auth.as_ref().is_some_and(|auth| auth.user.contains(':')) {
-                    return Err(ProxyError::UrlHttpUser(url_location(&url)));
+                if let Some(auth) = &auth {
+                    let credentials = HttpCredentials::new(&auth.user, auth.pass.clone());
+                    credentials.map_err(|_| ProxyError::UrlHttpUser(url_location(&url)))?;
                 }
 
                 let port = url_port(raw, &url).unwrap_or(8080);
@@ -435,7 +440,8 @@ impl Proxy {
                     None => None,
                 };
 
-                let handshake = socks5_connect(IO, HANDLE, &target, credentials.as_ref());
+                let handshake =
+                    |io, handle| socks5_connect(io, handle, &target, credentials.as_ref());
                 run(&mut tcp, handshake).map_err(|source| ProxyError::Socks5Handshake {
                     host: host.to_string(),
                     port,
@@ -459,11 +465,16 @@ impl Proxy {
                 })?;
                 tcp_bound(&tcp, timeout).map_err(ProxyError::Timeout)?;
 
-                let credentials = auth
-                    .as_ref()
-                    .map(|auth| HttpCredentials::new(&auth.user, auth.pass.clone()));
+                let credentials = match auth {
+                    Some(auth) => Some(
+                        HttpCredentials::new(&auth.user, auth.pass.clone())
+                            .map_err(ProxyError::HttpCredentials)?,
+                    ),
+                    None => None,
+                };
 
-                let handshake = http_connect(IO, HANDLE, host, port, credentials.as_ref());
+                let handshake =
+                    |io, handle| http_connect(io, handle, host, port, credentials.as_ref());
                 run(&mut tcp, handshake).map_err(|source| ProxyError::HttpHandshake {
                     host: host.to_string(),
                     port,
