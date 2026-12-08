@@ -477,12 +477,12 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=master#840cad1d32474b0dc03031ea3513a40468492d3c"
+source = "git+https://github.com/pimalaya/io-free?branch=master#3732c52142d762ae8ab108b8310961d4339f1672"
 
 [[package]]
 name = "io-proxy"
 version = "0.3.0"
-source = "git+https://github.com/pimalaya/io-proxy?branch=coroutine-v2#c30ace1f904314ff47946179b6b1f188d5d35924"
+source = "git+https://github.com/pimalaya/io-proxy?branch=coroutine-v2#1bd85bbe44e254e574bb442ab381f50037ebbd28"
 dependencies = [
  "base64-codec",
  "io-free",

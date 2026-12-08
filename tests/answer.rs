@@ -16,7 +16,10 @@ use std::{
 use io_free::{
     buffer::ReadBuffers,
     io::Io,
-    net::{Handle, NetEndpoint, NetError, NetProfile},
+    net::{
+        Handle, NetError,
+        connect::{NetEndpoint, NetProfile},
+    },
     pump::{Pump, PumpState},
     vocab,
 };

@@ -16,7 +16,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use io_free::net::{Handle, NetEndpoint, NetError, NetProfile};
+use io_free::net::{
+    Handle, NetError,
+    connect::{NetEndpoint, NetProfile},
+};
 use pimalaya_stream::{
     net::NetHost,
     proxy::Proxy,

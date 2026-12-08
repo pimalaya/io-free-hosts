@@ -25,8 +25,8 @@
 //! connection names its profile, so the backends of one application each
 //! connect with the settings of their own configuration.
 //!
-//! [`NetConnect`]: io_free::net::NetConnect
-//! [`NetTlsUpgrade`]: io_free::net::NetTlsUpgrade
+//! [`NetConnect`]: io_free::net::connect::NetConnect
+//! [`NetTlsUpgrade`]: io_free::net::tls::NetTlsUpgrade
 //! [`NetRead`]: io_free::net::NetRead
 //! [`NetWrite`]: io_free::net::NetWrite
 
@@ -46,8 +46,9 @@ use std::{
 use io_free::{
     buffer::HostBuffers,
     net::{
-        Handle, NetClose, NetConnect, NetConnectTo, NetEndpoint, NetError, NetIo, NetProfile,
-        NetRead, NetTlsUpgrade, NetWrite, NetYield,
+        Handle, NetClose, NetError, NetIo, NetRead, NetWrite, NetYield,
+        connect::{NetConnect, NetConnectTo, NetEndpoint, NetProfile},
+        tls::NetTlsUpgrade,
     },
     pump::Answer,
     vocab::Yields,
@@ -462,25 +463,25 @@ impl NetHost {
                     Err(err) => answer.fail::<NetConnect>(err),
                 }
             }
-            NetYield::TlsUpgrade((handle, host, alpn)) => {
-                match self.tls_upgrade(handle, &host, alpn) {
+            NetYield::TlsUpgrade(params) => {
+                match self.tls_upgrade(params.handle, &params.host, params.alpn) {
                     Ok(()) => answer.reply(<V as Yields<NetTlsUpgrade>>::reply(Ok(()))),
                     Err(err) => answer.fail::<NetTlsUpgrade>(err),
                 }
             }
-            NetYield::Read((handle, timeout)) => {
-                let read = match answer.spare(handle) {
-                    Ok(spare) => self.read(handle, spare, timeout),
+            NetYield::Read(params) => {
+                let read = match answer.spare(params.handle) {
+                    Ok(spare) => self.read(params.handle, spare, params.timeout),
                     Err(err) => Err(err.into()),
                 };
 
                 match read {
-                    Ok(n) => answer.filled(handle, n),
+                    Ok(n) => answer.filled(params.handle, n),
                     Err(err) => answer.fail::<NetRead>(err),
                 }
             }
-            NetYield::Write((handle, bytes)) => {
-                let written = self.write(handle, &bytes);
+            NetYield::Write(params) => {
+                let written = self.write(params.handle, &params.bytes);
                 answer.reply(<V as Yields<NetWrite>>::reply(written));
             }
             NetYield::Close(handle) => {
@@ -1083,7 +1084,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use io_free::net::{Handle, NetError, NetProfile};
+    use io_free::net::{Handle, NetError, connect::NetProfile};
 
     use crate::{
         net::{NetHost, NetRawSocket, NetSocket, NetStream, NetTransport, NetWait},

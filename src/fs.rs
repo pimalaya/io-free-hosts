@@ -41,11 +41,14 @@ use std::{
 use io_free::{
     buffer::HostBuffers,
     fs::{
-        FsDirCreate, FsDirEntry, FsDirRead, FsDirRemove, FsDirRemoveParams, FsDirSync, FsError,
-        FsFileCopy, FsFileRead, FsFileReadRange, FsFileReadRangeParams, FsFileRemove, FsFileSync,
-        FsFileTruncate, FsFileTruncateParams, FsFileWrite, FsFileWriteMode, FsFileWriteParams,
-        FsFileWriteRange, FsFileWriteRangeParams, FsIo, FsKind, FsMeta, FsPathCanonicalize,
-        FsPathMeta, FsPathPair, FsPathRename, FsYield,
+        FsError, FsIo, FsYield,
+        dir::{FsDirCreate, FsDirEntry, FsDirRead, FsDirRemove, FsDirRemoveParams, FsDirSync},
+        file::{
+            FsFileCopy, FsFileRead, FsFileReadRange, FsFileReadRangeParams, FsFileRemove,
+            FsFileSync, FsFileTruncate, FsFileTruncateParams, FsFileWrite, FsFileWriteMode,
+            FsFileWriteParams, FsFileWriteRange, FsFileWriteRangeParams,
+        },
+        path::{FsKind, FsMeta, FsPathCanonicalize, FsPathMeta, FsPathPair, FsPathRename},
     },
     pump::Answer,
     vocab::Yields,
@@ -759,7 +762,7 @@ fn fs_error(err: io::Error) -> FsError {
 mod tests {
     use std::{fs, os::unix::fs::symlink};
 
-    use io_free::fs::FsKind;
+    use io_free::fs::path::FsKind;
     use tempfile::tempdir;
 
     use super::entry_kind;

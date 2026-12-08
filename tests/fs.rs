@@ -9,8 +9,13 @@ use std::{error::Error, fs, io, path::Path, pin::pin};
 use io_free::{
     buffer::ReadBuffer,
     fs::{
-        FsDirEntry, FsDirRemoveParams, FsError, FsFileReadRangeParams, FsFileTruncateParams,
-        FsFileWriteMode, FsFileWriteParams, FsFileWriteRangeParams, FsKind,
+        FsError,
+        dir::{FsDirEntry, FsDirRemoveParams},
+        file::{
+            FsFileReadRangeParams, FsFileTruncateParams, FsFileWriteMode, FsFileWriteParams,
+            FsFileWriteRangeParams,
+        },
+        path::FsKind,
     },
     io::Io,
     pump::{Pump, PumpState},
