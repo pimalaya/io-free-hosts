@@ -1,4 +1,6 @@
-//! Blocking std answers to the io-free time requests.
+//! # Time
+//!
+//! The blocking std answers to the io-free time requests.
 //!
 //! A coroutine has no clock: it asks [`TimeNow`] and [`TimeSleep`], and
 //! the application answers them. [`TimeHost`] is that answer for a
@@ -35,12 +37,6 @@ const TIME_MIN_POLL: Duration = Duration::from_millis(1);
 pub struct TimeHost {
     origin: Instant,
     interrupt: Option<(Arc<AtomicBool>, Duration)>,
-}
-
-impl Default for TimeHost {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl TimeHost {
@@ -131,5 +127,11 @@ impl TimeHost {
         answer: Answer<'_, V, B>,
     ) {
         answer.reply(V::reply(self.sleep(duration)));
+    }
+}
+
+impl Default for TimeHost {
+    fn default() -> Self {
+        Self::new()
     }
 }

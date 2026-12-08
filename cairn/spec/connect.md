@@ -53,3 +53,7 @@ Options SHALL be plain structs of public fields with a `Default`, filled in as a
 - GIVEN a caller wanting the ambient proxy and the default strategy
 - WHEN it connects with the default options
 - THEN it names neither, and gets both
+
+### Requirement: Errors
+
+Opening or upgrading a `Stream` SHALL fail with `StreamError`, a type of this crate written by hand: the Unix-domain connect (`UnixConnect`), the TCP connect and its proxy (`Proxy`, a `ProxyError` as its source), the TLS session (`Tls`, a `TlsError` as its source), the read deadline its strategy arms (`ReadTimeout`), and the two refused upgrades (`UpgradeUnix`, `UpgradeTls`). Its reads and writes fail with `io::Error`, as `Read` and `Write` do.

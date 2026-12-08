@@ -1,4 +1,6 @@
-//! Blocking std answers to the io-free filesystem requests.
+//! # Filesystem
+//!
+//! The blocking std answers to the io-free filesystem requests.
 //!
 //! A filesystem crate built on io-free (Maildir, vdir, mbox) never touches
 //! a file: its coroutines ask the requests of io-free's filesystem group,
@@ -68,80 +70,6 @@ use log::trace;
 #[derive(Debug, Default)]
 pub struct FsHost {
     held: Vec<FsHeld>,
-}
-
-/// A file held open: what it is, the path it was held at, and its
-/// descriptor.
-#[derive(Debug)]
-struct FsHeld {
-    id: FsId,
-    path: String,
-    file: File,
-}
-
-/// What a file is, whatever path leads to it: its device and inode.
-#[cfg(unix)]
-#[derive(Debug, Eq, PartialEq)]
-struct FsId {
-    dev: u64,
-    ino: u64,
-}
-
-/// What a file is, whatever path leads to it: its volume and file index,
-/// read through a handle of its own.
-#[cfg(not(unix))]
-#[derive(Debug, Eq, PartialEq)]
-struct FsId(same_file::Handle);
-
-#[cfg(unix)]
-impl FsId {
-    /// What `path` leads to, symbolic links followed, read without
-    /// opening it.
-    fn of_path(path: impl AsRef<Path>) -> io::Result<Self> {
-        fs::metadata(path).map(|meta| Self::of_meta(&meta))
-    }
-
-    fn of_file(file: &File) -> io::Result<Self> {
-        file.metadata().map(|meta| Self::of_meta(&meta))
-    }
-
-    fn of_meta(meta: &fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt;
-
-        Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-        }
-    }
-}
-
-#[cfg(not(unix))]
-impl FsId {
-    /// What `path` leads to, symbolic links followed, read through a
-    /// handle opened and closed for it, which takes no lock away there.
-    fn of_path(path: impl AsRef<Path>) -> io::Result<Self> {
-        same_file::Handle::from_path(path).map(Self)
-    }
-
-    fn of_file(file: &File) -> io::Result<Self> {
-        same_file::Handle::from_file(file.try_clone()?).map(Self)
-    }
-}
-
-/// A file a request goes through: one the application holds, or one opened
-/// for the request alone and closed with it.
-enum FsFile<'a> {
-    Held(&'a File),
-    Own(File),
-}
-
-impl FsFile<'_> {
-    fn get(&self) -> &File {
-        match self {
-            Self::Held(file) => file,
-            Self::Own(file) => file,
-        }
-    }
 }
 
 impl FsHost {
@@ -679,6 +607,80 @@ impl FsHost {
     }
 }
 
+/// A file held open: what it is, the path it was held at, and its
+/// descriptor.
+#[derive(Debug)]
+struct FsHeld {
+    id: FsId,
+    path: String,
+    file: File,
+}
+
+/// What a file is, whatever path leads to it: its device and inode.
+#[cfg(unix)]
+#[derive(Debug, Eq, PartialEq)]
+struct FsId {
+    dev: u64,
+    ino: u64,
+}
+
+/// What a file is, whatever path leads to it: its volume and file index,
+/// read through a handle of its own.
+#[cfg(not(unix))]
+#[derive(Debug, Eq, PartialEq)]
+struct FsId(same_file::Handle);
+
+#[cfg(unix)]
+impl FsId {
+    /// What `path` leads to, symbolic links followed, read without
+    /// opening it.
+    fn of_path(path: impl AsRef<Path>) -> io::Result<Self> {
+        fs::metadata(path).map(|meta| Self::of_meta(&meta))
+    }
+
+    fn of_file(file: &File) -> io::Result<Self> {
+        file.metadata().map(|meta| Self::of_meta(&meta))
+    }
+
+    fn of_meta(meta: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+impl FsId {
+    /// What `path` leads to, symbolic links followed, read through a
+    /// handle opened and closed for it, which takes no lock away there.
+    fn of_path(path: impl AsRef<Path>) -> io::Result<Self> {
+        same_file::Handle::from_path(path).map(Self)
+    }
+
+    fn of_file(file: &File) -> io::Result<Self> {
+        same_file::Handle::from_file(file.try_clone()?).map(Self)
+    }
+}
+
+/// A file a request goes through: one the application holds, or one opened
+/// for the request alone and closed with it.
+enum FsFile<'a> {
+    Held(&'a File),
+    Own(File),
+}
+
+impl FsFile<'_> {
+    fn get(&self) -> &File {
+        match self {
+            Self::Held(file) => file,
+            Self::Own(file) => file,
+        }
+    }
+}
+
 /// The kind of a directory entry, symbolic links followed, and whether it
 /// is one.
 ///
@@ -765,7 +767,7 @@ mod tests {
     use io_free::fs::path::FsKind;
     use tempfile::tempdir;
 
-    use super::entry_kind;
+    use crate::fs::entry_kind;
 
     /// A link to nothing is a missing link, while a link renamed between
     /// the listing and the reading of its kind is a missing entry, not a

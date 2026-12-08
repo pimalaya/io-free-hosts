@@ -1,3 +1,5 @@
+//! # Filesystem
+//!
 //! `FsHost` against a temporary directory: every request of io-free's
 //! filesystem group, its failures, the files it holds open, and a
 //! coroutine answered whole by `FsHost::answer`.

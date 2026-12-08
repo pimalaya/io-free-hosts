@@ -1,3 +1,5 @@
+//! # Time
+//!
 //! `TimeHost`: a monotonic clock from the host's creation, sleeps run to
 //! their end or interrupted by a flag raised from another thread, and a
 //! coroutine answered through `answer_now` and `answer_sleep`.

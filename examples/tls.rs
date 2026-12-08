@@ -1,4 +1,6 @@
-//! Implicit TLS: one connect, one handshake, one `Read + Write`
+//! # Implicit TLS
+//!
+//! One connect, one handshake, one `Read + Write`
 //! handle.
 //!
 //! [`Stream::connect_tls`] resolves the ambient proxy, opens the TCP

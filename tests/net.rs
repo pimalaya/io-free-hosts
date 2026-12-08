@@ -1,3 +1,5 @@
+//! # Net
+//!
 //! The io-free network answers over real sockets, against an in-process
 //! rustls server: implicit TLS, a STARTTLS upgrade keeping its handle, the
 //! refusals, and Native TLS when compiled in.
@@ -8,8 +10,8 @@
 
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
+    io::{self, BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
     path::PathBuf,
     sync::Arc,
     thread,
@@ -23,18 +25,45 @@ use io_free::net::{
 use pimalaya_stream::{
     net::NetHost,
     proxy::Proxy,
-    tls::{Tls, TlsProvider, TlsServer},
+    tls::{Tls, TlsAccept, TlsProvider, TlsServer},
 };
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
 use rustls::{
-    ServerConfig, ServerConnection, StreamOwned,
+    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
+
+/// How many zero-timeout reads a test asks in a row.
+const NET_ZERO_READS: u32 = 100;
+
+/// The bound those reads stay under together: loose, so that a loaded
+/// machine never fails it, yet under one timer tick per read, the cost of
+/// a socket read timeout however short.
+const NET_ZERO_READ_BOUND: Duration = Duration::from_millis(50);
+
+/// The connect and write timeout the deadline tests give a host.
+const NET_DEADLINE: Duration = Duration::from_millis(100);
+
+/// The bound a request under [`NET_DEADLINE`] answers within: loose, so
+/// that a loaded machine never fails it, yet far under the 30 s a silent
+/// peer holds its socket.
+const NET_DEADLINE_BOUND: Duration = Duration::from_secs(5);
+
+/// The target's greeting, sent by the proxy in the same write as its reply.
+const NET_GREETING: &[u8] = b"* OK IMAP4rev1 ready\r\n";
+
+/// More bytes than the loopback socket buffers of both ends hold.
+const NET_LARGE_WRITE: usize = 64 * 1024 * 1024;
+
+/// The size of a write that rustls cannot buffer in one go.
+const NET_TLS_LARGE_WRITE: usize = 1024 * 1024;
 
 /// The CA file for one run, and the server leaf it signed.
 struct Pki {
     dir: PathBuf,
     ca: PathBuf,
+    cert: PathBuf,
+    key: PathBuf,
     config: Arc<ServerConfig>,
 }
 
@@ -79,9 +108,17 @@ fn pki(name: &str) -> Pki {
     let ca = dir.join("ca.pem");
     fs::write(&ca, ca_cert.pem()).unwrap();
 
+    let cert = dir.join("server.pem");
+    fs::write(&cert, server_cert.pem()).unwrap();
+
+    let key = dir.join("server.key");
+    fs::write(&key, server_key.serialize_pem()).unwrap();
+
     Pki {
         dir,
         ca,
+        cert,
+        key,
         config: Arc::new(config),
     }
 }
@@ -369,14 +406,6 @@ fn native_tls_secures_the_same_way() {
     assert_eq!(read_line(&mut host, handle), "smtp ping\r\n");
 }
 
-/// How many zero-timeout reads a test asks in a row.
-const NET_ZERO_READS: u32 = 100;
-
-/// The bound those reads stay under together: loose, so that a loaded
-/// machine never fails it, yet under one timer tick per read, the cost of
-/// a socket read timeout however short.
-const NET_ZERO_READ_BOUND: Duration = Duration::from_millis(50);
-
 /// Reads the idle `handle` [`NET_ZERO_READS`] times with a zero timeout,
 /// each timing out; gives how long they took.
 fn zero_reads(host: &mut NetHost, handle: Handle) -> Duration {
@@ -459,14 +488,6 @@ fn a_zero_timeout_read_of_an_idle_tls_stream_times_out_at_once() {
     host.write(handle, b"ping\r\n").unwrap();
     assert_eq!(read_line(&mut host, handle), "smtp ping\r\n");
 }
-
-/// The connect and write timeout the deadline tests give a host.
-const NET_DEADLINE: Duration = Duration::from_millis(100);
-
-/// The bound a request under [`NET_DEADLINE`] answers within: loose, so
-/// that a loaded machine never fails it, yet far under the 30 s a silent
-/// peer holds its socket.
-const NET_DEADLINE_BOUND: Duration = Duration::from_secs(5);
 
 /// A host whose connects and writes take [`NET_DEADLINE`] at most.
 fn bounded(mut host: NetHost) -> NetHost {
@@ -632,9 +653,6 @@ fn serve_proxy(exchanges: Vec<(usize, Vec<u8>)>) -> u16 {
     port
 }
 
-/// The target's greeting, sent by the proxy in the same write as its reply.
-const NET_GREETING: &[u8] = b"* OK IMAP4rev1 ready\r\n";
-
 #[test]
 fn a_greeting_sent_with_the_http_proxy_reply_reaches_the_coroutine() {
     let request = "CONNECT imap.example.org:143 HTTP/1.1\r\nHost: imap.example.org:143\r\n\r\n";
@@ -680,9 +698,6 @@ fn a_greeting_sent_with_the_socks5_proxy_reply_reaches_the_coroutine() {
 
     assert_eq!(read_line(&mut host, handle).as_bytes(), NET_GREETING);
 }
-
-/// More bytes than the loopback socket buffers of both ends hold.
-const NET_LARGE_WRITE: usize = 64 * 1024 * 1024;
 
 #[test]
 fn a_peer_not_reading_fails_a_large_write_within_the_deadline() {
@@ -742,9 +757,6 @@ fn a_tls_peer_not_reading_fails_a_large_write_within_the_deadline() {
     assert!(matches!(written, Err(NetError::TimedOut)), "{written:?}");
     assert!(matches!(next, Err(NetError::Failed(_))), "{next:?}");
 }
-
-/// The size of a write that rustls cannot buffer in one go.
-const NET_TLS_LARGE_WRITE: usize = 1024 * 1024;
 
 /// Accepts one TLS session, reads [`NET_TLS_LARGE_WRITE`] bytes, then
 /// answers a line.
@@ -920,4 +932,132 @@ fn the_deadlines_leave_no_timeout_on_a_plain_stream() {
 
     assert_eq!(read_line(&mut host, handle), "late\r\n");
     drop(writer.join().unwrap());
+}
+
+/// Accepts one connection on a host presenting the leaf of `pki` under
+/// `provider`, secures it accepting `smtp`, then echoes one line.
+fn serve_accept(pki: &Pki, provider: TlsProvider) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accept = TlsAccept {
+        provider: Some(provider),
+        crypto: None,
+        cert: pki.cert.clone(),
+        key: pki.key.clone(),
+    };
+
+    thread::spawn(move || {
+        let mut host = NetHost::default();
+        host.set_tls_accept(Some(accept));
+
+        let (tcp, _) = listener.accept().unwrap();
+        let handle = host.adopt(tcp).unwrap();
+        host.tls_accept(handle, vec!["smtp".into()]).unwrap();
+
+        let line = read_line(&mut host, handle);
+        host.write(handle, format!("echo {line}").as_bytes())
+            .unwrap();
+    });
+
+    port
+}
+
+/// Connects a rustls client trusting the CA of `pki` and offering `smtp`,
+/// writes a line, and gives the protocol negotiated with the reply.
+fn rustls_client(pki: &Pki, port: u16) -> (Vec<u8>, String) {
+    let mut roots = RootCertStore::empty();
+    let pem = fs::read(&pki.ca).unwrap();
+
+    for cert in CertificateDer::pem_slice_iter(&pem) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+
+    let mut config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"smtp".to_vec()];
+
+    let name = "localhost".try_into().unwrap();
+    let conn = ClientConnection::new(Arc::new(config), name).unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+
+    let mut tls = BufReader::new(StreamOwned::new(conn, tcp));
+    tls.get_mut().write_all(b"ping\r\n").unwrap();
+    tls.get_mut().flush().unwrap();
+
+    let mut line = String::new();
+    tls.read_line(&mut line).unwrap();
+
+    let alpn = tls.get_ref().conn.alpn_protocol().unwrap_or_default();
+    (alpn.to_vec(), line)
+}
+
+#[test]
+fn a_server_stream_accepts_tls_under_its_handle() {
+    let pki = pki("accept");
+    let port = serve_accept(&pki, TlsProvider::Rustls);
+
+    let (alpn, line) = rustls_client(&pki, port);
+
+    assert_eq!(alpn, b"smtp");
+    assert_eq!(line, "echo ping\r\n");
+}
+
+#[cfg(feature = "native-tls")]
+#[test]
+fn native_tls_accepts_the_same_way() {
+    let pki = pki("accept-native");
+    let port = serve_accept(&pki, TlsProvider::NativeTls);
+
+    let (alpn, line) = rustls_client(&pki, port);
+
+    assert_eq!(alpn, b"smtp");
+    assert_eq!(line, "echo ping\r\n");
+}
+
+#[test]
+fn an_accept_without_a_certificate_is_refused() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (tcp, _) = listener.accept().unwrap();
+
+    let mut host = NetHost::default();
+    let handle = host.adopt(tcp).unwrap();
+    let refused = host.tls_accept(handle, Vec::new());
+
+    let Err(NetError::Failed(err)) = refused else {
+        panic!("expected a refusal, got {refused:?}");
+    };
+    let kind = err.downcast_ref::<io::Error>().map(io::Error::kind);
+    assert_eq!(kind, Some(io::ErrorKind::Unsupported));
+
+    host.write(handle, b"still plain\r\n").unwrap();
+}
+
+/// A read leaves its timeout on the socket, a zero-timeout read leaves it
+/// there too, and a read asking none removes it.
+#[test]
+fn an_adopted_stream_keeps_the_timeout_of_its_last_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut peer, _) = listener.accept().unwrap();
+
+    let mut host = NetHost::default();
+    let handle = host.adopt(socket.try_clone().unwrap()).unwrap();
+    let mut buf = [0; 8];
+
+    let timeout = Some(Duration::from_millis(100));
+    let read = host.read(handle, &mut buf, timeout);
+    assert!(matches!(read, Err(NetError::TimedOut)), "{read:?}");
+    assert!(socket.read_timeout().unwrap().is_some());
+
+    let read = host.read(handle, &mut buf, Some(Duration::ZERO));
+    assert!(matches!(read, Err(NetError::TimedOut)), "{read:?}");
+    assert!(socket.read_timeout().unwrap().is_some());
+
+    peer.write_all(b"hello").unwrap();
+    let read = host.read(handle, &mut buf, None);
+    assert!(matches!(read, Ok(5)), "{read:?}");
+    assert!(socket.read_timeout().unwrap().is_none());
 }

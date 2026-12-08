@@ -1,3 +1,5 @@
+//! # Answer
+//!
 //! One answer per request of io-free's network group: a coroutine over a
 //! vocabulary embedding the group connects, writes, reads its echo and
 //! closes, every request answered by `NetHost::answer`.

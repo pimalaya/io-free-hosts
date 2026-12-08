@@ -6,22 +6,24 @@ status: current
 
 # Net
 
-The blocking std answers to io-free's network requests, under the `net` feature. A protocol crate on io-free opens no socket: its coroutines ask to connect, to upgrade to TLS, to read, to write and to close, and the application answers. `NetHost` is that answer, so a protocol crate declares no TLS feature and the application picks the provider here. A stream is a plain socket, TCP or Unix-domain, secured in place when asked: under Rustls the session sits beside the socket, ciphering each write and deciphering each read, under Native TLS it owns the socket, and either way the handle the coroutine holds never changes.
+The blocking std answers to io-free's network requests, under the `net` feature. A protocol crate on io-free opens no socket: its coroutines ask to connect, to secure a stream with TLS, to read, to write, to close and to send datagrams, and the application answers. `NetHost` is that answer, so a protocol crate declares no TLS feature and the application picks the provider here. A stream is a plain socket, TCP or Unix-domain, secured in place when asked, as the client or as the server of the handshake: under Rustls the session sits beside the socket, ciphering each write and deciphering each read, under Native TLS it owns the socket, and either way the handle the coroutine holds never changes.
 
 ### Requirement: io-free network answers
 
-Under the `net` feature, `NetHost` SHALL answer the io-free network requests for a blocking std application, one public method per request: `connect`, `tls_upgrade`, `read`, `write` and `close`.
+Under the `net` feature, `NetHost` SHALL answer the io-free network requests for a blocking std application, one public method per request: `connect`, `tls_upgrade`, `tls_accept`, `read`, `write`, `close`, `bind` and `send_to`.
 
-- `connect` opens TCP through the proxy of its profile, implicit TLS with the provider the TLS of its profile picks, or a Unix-domain socket, and returns a new handle; handles count from 0.
-- `tls_upgrade` secures a plain TCP stream in place under the same handle, refusing a host other than the one the stream connected to and any stream that is not plain TCP.
+- `connect` opens TCP through the proxy of its profile, implicit TLS with the provider the TLS of its profile picks, or a Unix-domain socket, and returns a new handle; handles count from 0, streams and datagram sockets counting together.
+- `tls_upgrade` secures a plain TCP stream in place under the same handle as the client of the handshake, refusing a host other than the one the stream connected to and any stream that is not plain TCP.
+- `tls_accept` secures a plain TCP stream in place under the same handle as the server of the handshake (see "TLS accepted as the server").
 - `read` deciphers when the stream is secured; under a timeout, the one the read asks or else the host's read deadline, a socket read that waits longer answers `NetError::TimedOut`.
 - `write` sends every byte, ciphered when secured, before returning.
+- `close` drops a stream or a datagram socket.
 - The ALPN list of each handshake is the one its request names, under Rustls and Native TLS alike; the one in `Tls` is ignored.
 - A timeout passing answers `NetError::TimedOut`; every other failure keeps its source chain inside `NetError::Failed`.
 
 ### Requirement: One answer per network request
 
-`NetHost::answer` SHALL answer each request of io-free's network group with the method matching it, and SHALL remove a stream's read buffer when it answers its close.
+`NetHost::answer` SHALL answer each request of io-free's network group with the method matching it, and SHALL remove a stream's read buffer when it answers its close. `NetHost::answer_tls_accept` SHALL answer `NetTlsAccept`, out of the group, with `tls_accept`, and `NetHost::answer_datagram` each request of io-free's datagram group (see "Datagram sockets").
 
 #### Scenario: A stream closed
 - GIVEN a stream whose read buffer holds unread bytes
@@ -52,7 +54,7 @@ Under the `net` feature, `NetHost` SHALL answer the io-free network requests for
 
 ### Requirement: Connect and write deadlines
 
-`NetHost` SHALL hold a connect timeout and a write timeout for all its profiles, both `None` by default, set by `set_connect_timeout` and `set_write_timeout`. Under a connect timeout, each socket operation of opening a stream SHALL wait that long at most: the TCP connect to each address the name resolves to, the connect and the handshake of a proxy, and the TLS handshake of an implicit TLS endpoint and of `tls_upgrade`, under each TLS provider. Those timeouts SHALL NOT bound a later request, each setting the timeout it wants (see "Socket timeouts set only when they change"). Under a write timeout, each socket write of `write` SHALL wait that long at most, and a write timing out SHALL drop its stream. Under rustls, the records a session sends while `read` reads (an alert refusing a TLS 1.2 renegotiation) SHALL wait the write timeout too, a write failing there dropping the stream; rustls holds a key update back for the next write. Under native-tls the platform library decides what a read sends, each such write waiting the write timeout too, one timing out being a socket not ready to the read. A timeout passing SHALL answer `NetError::TimedOut`, and a zero timeout SHALL stand for the shortest a socket takes. Without timeouts, connects and writes SHALL wait as long as the peer takes. The connect timeout bounds each address apart, so a name resolving to several addresses may take it once per address. The name resolution and the connect of a Unix-domain socket are not bounded, std offering no timeout for either: only the system resolver's own timeouts end a resolution.
+`NetHost` SHALL hold a connect timeout and a write timeout for all its profiles, both `None` by default, set by `set_connect_timeout` and `set_write_timeout`. Under a connect timeout, each socket operation of opening a stream SHALL wait that long at most: the TCP connect to each address the name resolves to, the connect and the handshake of a proxy, and the TLS handshake of an implicit TLS endpoint, of `tls_upgrade` and of `tls_accept`, under each TLS provider. Those timeouts SHALL NOT bound a later request, each setting the timeout it wants (see "Socket timeouts set only when they change"). Under a write timeout, each socket write of `write` SHALL wait that long at most, and a write timing out SHALL drop its stream. Under rustls, the records a session sends while `read` reads (an alert refusing a TLS 1.2 renegotiation) SHALL wait the write timeout too, a write failing there dropping the stream; rustls holds a key update back for the next write. Under native-tls the platform library decides what a read sends, each such write waiting the write timeout too, one timing out being a socket not ready to the read. A timeout passing SHALL answer `NetError::TimedOut`, and a zero timeout SHALL stand for the shortest a socket takes. Without timeouts, connects and writes SHALL wait as long as the peer takes. The connect timeout bounds each address apart, so a name resolving to several addresses may take it once per address. The name resolution and the connect of a Unix-domain socket are not bounded, std offering no timeout for either: only the system resolver's own timeouts end a resolution.
 
 #### Scenario: A server that never answers the ClientHello
 - GIVEN a host with a connect timeout of 100 ms
@@ -140,3 +142,44 @@ A native-tls write SHALL NOT be run again on a socket not ready: native-tls docu
 - GIVEN a stream read with a timeout of 50 ms, which timed out
 - WHEN it is read with no timeout and the peer writes 300 ms later
 - THEN the read gets the bytes
+
+### Requirement: TLS accepted as the server
+
+`NetHost::set_tls_accept` SHALL give the host the certificate chain and key it presents when it accepts TLS (`TlsAccept`, see tls), `None` by default. `NetHost::tls_accept` SHALL run the server side of the handshake over a plain TCP stream with the provider `TlsAccept` picks, accepting the ALPN list its request names, under the connect timeout, and keep the stream's handle. Without a certificate it SHALL fail with `NetError::Failed` over an `io::Error` of kind `Unsupported`, the stream left plain; a stream that is not plain TCP SHALL be refused as `tls_upgrade` refuses it.
+
+#### Scenario: STARTTLS on a server
+- GIVEN a host holding a certificate for `localhost` and a stream it adopted from a listener
+- WHEN it accepts TLS on the stream with the ALPN list `smtp`, and a rustls client offering `smtp` connects
+- THEN the handshake completes with `smtp` negotiated, under Rustls and Native TLS alike, and the stream reads and writes through the session under its handle
+
+#### Scenario: No certificate
+- GIVEN a host never given a certificate
+- WHEN it accepts TLS on a stream
+- THEN it fails as `Unsupported` and the stream still writes in plain
+
+### Requirement: Streams the application opened
+
+`NetHost::adopt` SHALL take in a TCP stream the application opened, a server's accepted connection, give it the next handle and answer its requests as those of a stream the host connected, the timeouts the socket carries being the ones the host starts from. An adopted stream names no host, so `tls_upgrade` refuses it.
+
+#### Scenario: A socket keeping its last timeout
+- GIVEN an adopted stream read with a timeout of 100 ms, which timed out
+- WHEN it is read with a zero timeout, then with none once the peer wrote
+- THEN its socket still carries the 100 ms after the zero-timeout read, and none after the last
+
+### Requirement: Datagram sockets
+
+`NetHost::bind` SHALL bind a UDP socket on the address `NetBind` names and answer its handle with the address bound, the port the system picked for port 0. `NetHost::send_to` SHALL send a datagram whole from the socket named, a datagram sent in part failing, and hand the buffer back emptied. `close` SHALL drop a datagram socket as it drops a stream.
+
+#### Scenario: A datagram to a peer
+- GIVEN a socket bound on `127.0.0.1:0`
+- WHEN it sends `hello` to a peer
+- THEN the peer receives `hello` from the address bound, and the buffer comes back empty
+
+### Requirement: No wait
+
+`NetHost::answer_datagram` SHALL refuse `NetWait` with `NetError::Failed` over an `io::Error` of kind `Unsupported`: a wait watches several handles against a deadline on the host's clock and wakes on a notification of the application, which std's blocking sockets cannot do without a poller.
+
+#### Scenario: A coroutine waiting for a reply
+- GIVEN a coroutine that bound a socket and sent a datagram, both answered
+- WHEN it waits on the socket
+- THEN the wait fails as `Unsupported`

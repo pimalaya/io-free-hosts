@@ -1,4 +1,6 @@
-//! STARTTLS: connect in the clear, exchange the upgrade command with
+//! # STARTTLS
+//!
+//! Connect in the clear, exchange the upgrade command with
 //! the server, then swap the plain socket for a TLS session.
 //!
 //! [`Stream::upgrade_tls`] consumes the plain stream and returns the

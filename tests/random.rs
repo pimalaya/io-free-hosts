@@ -1,3 +1,5 @@
+//! # Random
+//!
 //! `RandomHost`: exactly the bytes asked, drawn from the operating
 //! system's secure source, and a coroutine answered through
 //! `answer_bytes`.

@@ -1,3 +1,5 @@
+//! # Client certificate
+//!
 //! The client certificate over a real handshake, against an in-process
 //! rustls server that requires one, the way a mutual-TLS IMAP server
 //! does.
@@ -153,8 +155,8 @@ fn without_one_the_server_refuses() {
     let (port, server) = serve(&pki);
 
     // NOTE: under TLS 1.3 the refusal arrives on the first read, not at connect
-    let refused = Stream::connect_tls("localhost", port, tls(&pki, false))
-        .and_then(|mut stream| Ok(stream.read(&mut [0u8; 3])?));
+    let mut stream = Stream::connect_tls("localhost", port, tls(&pki, false)).unwrap();
+    let refused = stream.read(&mut [0u8; 3]);
 
     assert!(refused.is_err(), "expected a refusal, got {refused:?}");
     assert!(server.join().unwrap().is_err());

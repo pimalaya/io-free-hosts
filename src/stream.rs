@@ -1,81 +1,87 @@
-//! Blocking std transport handle.
+//! # Stream
 //!
-//! [`Stream`] is a single `Read + Write` type wrapping a TCP socket, a
-//! Unix-domain socket or a TLS session (`rustls` or `native-tls`). TLS
-//! options (provider, crypto, ALPN, a pinned certificate, a client
-//! certificate) come from [`Tls`].
+//! The blocking transport of a client not on io-free: [`Stream`] is one
+//! `Read + Write` handle over a TCP socket, a Unix-domain socket or a TLS
+//! session (`rustls` or `native-tls`), with the upgrade from plain to TLS a
+//! STARTTLS flow needs.
 //!
 //! A stream is opened by one of the `connect_*` methods, each taking the
-//! options its transport has and nothing more: a proxy where there is
-//! one to route through, TLS settings where there is a session to
-//! secure, and the [`Retry`] strategy everywhere.
+//! options its transport has and nothing more: a [`Proxy`] where there is
+//! one to route through, [`Tls`] settings where there is a session to
+//! secure, and the [`Retry`] strategy everywhere, honored by
+//! [`crate::retry`].
 //!
-//! That strategy is what reads and writes do when a socket reports it is
-//! not ready yet, and connecting arms the socket read deadline it
-//! implies, which is what makes it enforceable. The loop honoring it
-//! lives in [`crate::retry`], next to the strategy itself.
-//!
-//! [`Tls`]: crate::tls::Tls
+//! [`NetHost`](crate::net::NetHost) opens sockets of its own, never a
+//! `Stream`: it shares the proxy and the TLS options with it, not the
+//! handle.
 
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::{
+    error::Error,
+    fmt,
     io::{self, Read, Write},
     net::TcpStream,
     path::Path,
     time::Duration,
 };
 
-use anyhow::{Result, bail};
 use log::{debug, trace};
 #[cfg(windows)]
 use uds_windows::UnixStream;
 
-use crate::{proxy::Proxy, retry::Retry, tls::Tls};
+use crate::{
+    proxy::{Proxy, ProxyError},
+    retry::Retry,
+    tls::{Tls, TlsError},
+};
 
+/// Why a stream could not be opened or upgraded.
 #[derive(Debug)]
-enum StreamKind {
-    Tcp(TcpStream),
-    Unix(UnixStream),
-    #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-    Rustls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
-    #[cfg(feature = "native-tls")]
-    NativeTls(native_tls::TlsStream<TcpStream>),
+pub enum StreamError {
+    /// The Unix-domain socket could not be opened.
+    UnixConnect(io::Error),
+    /// The TCP connection could not be opened, directly or through its
+    /// proxy.
+    Proxy(ProxyError),
+    /// The TLS session could not be set up.
+    Tls(TlsError),
+    /// The socket read deadline the retry strategy implies could not be
+    /// armed.
+    ReadTimeout(io::Error),
+    /// A Unix-domain stream has no TCP socket to secure.
+    UpgradeUnix,
+    /// The stream is already wrapped in a TLS session.
+    UpgradeTls,
 }
 
-/// The raw I/O, one attempt per call, under whichever variant is open.
-impl StreamKind {
-    fn read_once(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+impl fmt::Display for StreamError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            StreamKind::Tcp(s) => s.read(buf),
-            StreamKind::Unix(s) => s.read(buf),
-            #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-            StreamKind::Rustls(s) => s.read(buf),
-            #[cfg(feature = "native-tls")]
-            StreamKind::NativeTls(s) => s.read(buf),
+            Self::UnixConnect(_) => f.write_str("connect Unix-domain stream"),
+            Self::Proxy(_) => f.write_str("connect TCP stream"),
+            Self::Tls(_) => f.write_str("set up TLS session"),
+            Self::ReadTimeout(_) => f.write_str("arm stream read deadline"),
+            Self::UpgradeUnix => f.write_str("cannot upgrade Unix-domain stream to TLS"),
+            Self::UpgradeTls => f.write_str("stream is already wrapped in TLS"),
         }
     }
+}
 
-    fn write_once(&mut self, buf: &[u8]) -> io::Result<usize> {
+impl Error for StreamError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            StreamKind::Tcp(s) => s.write(buf),
-            StreamKind::Unix(s) => s.write(buf),
-            #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-            StreamKind::Rustls(s) => s.write(buf),
-            #[cfg(feature = "native-tls")]
-            StreamKind::NativeTls(s) => s.write(buf),
+            Self::UnixConnect(err) | Self::ReadTimeout(err) => Some(err),
+            Self::Proxy(err) => Some(err),
+            Self::Tls(err) => Some(err),
+            Self::UpgradeUnix | Self::UpgradeTls => None,
         }
     }
+}
 
-    fn flush_once(&mut self) -> io::Result<()> {
-        match self {
-            StreamKind::Tcp(s) => s.flush(),
-            StreamKind::Unix(s) => s.flush(),
-            #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-            StreamKind::Rustls(s) => s.flush(),
-            #[cfg(feature = "native-tls")]
-            StreamKind::NativeTls(s) => s.flush(),
-        }
+impl From<TlsError> for StreamError {
+    fn from(err: TlsError) -> Self {
+        Self::Tls(err)
     }
 }
 
@@ -101,58 +107,75 @@ impl Stream {
     /// Wraps `kind` in the handle and arms the socket read deadline
     /// `retry` implies, the one way a stream comes into existence.
     ///
-    /// The arming is why this is not a struct literal at each connect: a
-    /// budget cannot be spent against a socket that never returns, so
-    /// [`Retry::Until`] is only enforceable with a deadline behind
-    /// it, and a connect that forgot one would promise a budget it could
-    /// not keep. [`Retry::Never`] arms nothing, a caller wanting
-    /// the not-ready failures being one that arms its own.
-    fn new(kind: StreamKind, host: String, retry: Retry) -> Result<Self> {
+    /// A budget cannot be spent against a socket that never returns, so
+    /// [`Retry::Until`] is only enforceable with a deadline behind it.
+    /// [`Retry::Never`] arms nothing, a caller wanting the not-ready
+    /// failures being one that arms its own.
+    fn new(kind: StreamKind, host: String, retry: Retry) -> Result<Self, StreamError> {
         let stream = Self { kind, host, retry };
 
         if let Retry::Until(timeout) = retry {
-            stream.set_read_timeout(Some(timeout))?;
+            stream
+                .set_read_timeout(Some(timeout))
+                .map_err(StreamError::ReadTimeout)?;
         }
 
         Ok(stream)
     }
 
     /// Opens a Unix-domain socket at `path`.
-    pub fn connect_unix(path: impl AsRef<Path>, opts: UnixConnectOptions) -> Result<Self> {
+    pub fn connect_unix(
+        path: impl AsRef<Path>,
+        opts: UnixConnectOptions,
+    ) -> Result<Self, StreamError> {
         debug!("connect unix stream");
         trace!("path: {}", path.as_ref().display());
 
-        let kind = StreamKind::Unix(UnixStream::connect(path)?);
+        let unix = UnixStream::connect(path).map_err(StreamError::UnixConnect)?;
         let host = String::from("127.0.0.1");
 
         debug!("unix stream connected");
-        Self::new(kind, host, opts.retry)
+        Self::new(StreamKind::Unix(unix), host, opts.retry)
     }
 
     /// Opens a plain TCP connection to `host:port`.
-    pub fn connect_tcp(host: impl ToString, port: u16, opts: TcpConnectOptions) -> Result<Self> {
+    pub fn connect_tcp(
+        host: impl ToString,
+        port: u16,
+        opts: TcpConnectOptions,
+    ) -> Result<Self, StreamError> {
         let host = host.to_string();
 
         debug!("connect tcp stream");
         trace!("host: {host}");
         trace!("port: {port}");
 
-        let tcp = opts.proxy.connect(&host, port)?;
+        let tcp = opts
+            .proxy
+            .connect(&host, port)
+            .map_err(StreamError::Proxy)?;
 
         debug!("tcp stream connected");
         Self::new(StreamKind::Tcp(tcp), host, opts.retry)
     }
 
     /// Opens a TCP connection and runs the TLS handshake (implicit TLS).
-    pub fn connect_tls(host: impl ToString, port: u16, opts: TlsConnectOptions) -> Result<Self> {
+    pub fn connect_tls(
+        host: impl ToString,
+        port: u16,
+        opts: TlsConnectOptions,
+    ) -> Result<Self, StreamError> {
         let host = host.to_string();
 
         debug!("connect tls stream");
         trace!("host: {host}");
         trace!("port: {port}");
 
-        let tcp = opts.proxy.connect(&host, port)?;
-        let kind = Self::_upgrade_tls(&host, tcp, &opts.tls)?;
+        let tcp = opts
+            .proxy
+            .connect(&host, port)
+            .map_err(StreamError::Proxy)?;
+        let kind = StreamKind::secure(&host, tcp, &opts.tls)?;
 
         Self::new(kind, host, opts.retry)
     }
@@ -160,66 +183,21 @@ impl Stream {
     /// Wraps a plain TCP stream in a TLS session (STARTTLS upgrade).
     ///
     /// Fails on Unix-domain or already-TLS variants.
-    pub fn upgrade_tls(self, tls: &Tls) -> Result<Self> {
+    pub fn upgrade_tls(self, tls: &Tls) -> Result<Self, StreamError> {
         match self.kind {
             StreamKind::Tcp(tcp) => {
                 debug!("upgrade tcp stream to tls");
                 trace!("host: {}", self.host);
 
-                let kind = Self::_upgrade_tls(&self.host, tcp, tls)?;
+                let kind = StreamKind::secure(&self.host, tcp, tls)?;
 
                 Self::new(kind, self.host, self.retry)
             }
-            StreamKind::Unix(_) => bail!("cannot upgrade Unix-domain stream to TLS"),
+            StreamKind::Unix(_) => Err(StreamError::UpgradeUnix),
             #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-            StreamKind::Rustls(_) => bail!("stream is already wrapped in rustls"),
+            StreamKind::Rustls(_) => Err(StreamError::UpgradeTls),
             #[cfg(feature = "native-tls")]
-            StreamKind::NativeTls(_) => bail!("stream is already wrapped in native-tls"),
-        }
-    }
-
-    #[cfg(not(feature = "rustls-aws"))]
-    #[cfg(not(feature = "rustls-ring"))]
-    #[cfg(not(feature = "native-tls"))]
-    fn _upgrade_tls(_: &str, _: TcpStream, _: &Tls) -> Result<StreamKind> {
-        bail!("missing cargo feature: `rustls-aws`, `rustls-ring` or `native-tls`")
-    }
-
-    #[cfg(any(
-        feature = "rustls-aws",
-        feature = "rustls-ring",
-        feature = "native-tls"
-    ))]
-    fn _upgrade_tls(host: &str, tcp: TcpStream, tls: &Tls) -> Result<StreamKind> {
-        use crate::tls::TlsProvider;
-
-        match tls_provider(tls)? {
-            #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-            TlsProvider::Rustls => {
-                use std::sync::Arc;
-
-                use rustls::{ClientConnection, StreamOwned};
-
-                let config = rustls_config(tls)?;
-                let server_name = host.to_string().try_into()?;
-                let conn = ClientConnection::new(Arc::new(config), server_name)?;
-
-                debug!("tls stream connected");
-                Ok(StreamKind::Rustls(Box::new(StreamOwned::new(conn, tcp))))
-            }
-
-            #[cfg(feature = "native-tls")]
-            TlsProvider::NativeTls => {
-                let session = native_tls_builder(tls)?.build()?.connect(host, tcp)?;
-
-                debug!("tls stream connected");
-                Ok(StreamKind::NativeTls(session))
-            }
-
-            // NOTE: reachable only on a partial feature set, every
-            // provider being matched above
-            #[allow(unreachable_patterns)]
-            _ => unreachable!(),
+            StreamKind::NativeTls(_) => Err(StreamError::UpgradeTls),
         }
     }
 
@@ -282,167 +260,6 @@ impl Write for Stream {
     }
 }
 
-/// Picks the TLS provider `tls` names, else the one compiled in, Rustls
-/// first.
-#[cfg(any(
-    feature = "rustls-aws",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
-pub(crate) fn tls_provider(tls: &Tls) -> Result<crate::tls::TlsProvider> {
-    use crate::tls::TlsProvider;
-
-    let provider = match &tls.provider {
-        #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-        Some(TlsProvider::Rustls) => TlsProvider::Rustls,
-        #[cfg(not(feature = "rustls-aws"))]
-        #[cfg(not(feature = "rustls-ring"))]
-        Some(TlsProvider::Rustls) => {
-            bail!("missing cargo feature: `rustls-aws` or `rustls-ring`")
-        }
-        #[cfg(feature = "native-tls")]
-        Some(TlsProvider::NativeTls) => TlsProvider::NativeTls,
-        #[cfg(not(feature = "native-tls"))]
-        Some(TlsProvider::NativeTls) => bail!("missing cargo feature: `native-tls`"),
-        #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-        None => TlsProvider::Rustls,
-        #[cfg(not(feature = "rustls-aws"))]
-        #[cfg(not(feature = "rustls-ring"))]
-        #[cfg(feature = "native-tls")]
-        None => TlsProvider::NativeTls,
-    };
-
-    Ok(provider)
-}
-
-/// Builds the rustls client configuration of `tls`: crypto provider,
-/// pinned or platform trust, client certificate and ALPN.
-#[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-pub(crate) fn rustls_config(tls: &Tls) -> Result<rustls::ClientConfig> {
-    use std::{fs, sync::Arc};
-
-    use rustls::{
-        ClientConfig,
-        crypto::{self, CryptoProvider},
-        pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
-    };
-    use rustls_platform_verifier::{BuilderVerifierExt, Verifier};
-
-    use crate::tls::RustlsCrypto;
-
-    let crypto_provider = match &tls.rustls.crypto {
-        #[cfg(feature = "rustls-aws")]
-        Some(RustlsCrypto::Aws) => crypto::aws_lc_rs::default_provider(),
-        #[cfg(not(feature = "rustls-aws"))]
-        Some(RustlsCrypto::Aws) => bail!("missing cargo feature: `rustls-aws`"),
-        #[cfg(feature = "rustls-ring")]
-        Some(RustlsCrypto::Ring) => crypto::ring::default_provider(),
-        #[cfg(not(feature = "rustls-ring"))]
-        Some(RustlsCrypto::Ring) => bail!("missing cargo feature: `rustls-ring`"),
-        #[cfg(feature = "rustls-ring")]
-        None => crypto::ring::default_provider(),
-        #[cfg(not(feature = "rustls-ring"))]
-        #[cfg(feature = "rustls-aws")]
-        None => crypto::aws_lc_rs::default_provider(),
-        #[cfg(not(feature = "rustls-ring"))]
-        #[cfg(not(feature = "rustls-aws"))]
-        None => bail!("missing cargo feature: `rustls-aws` or `rustls-ring`"),
-    };
-
-    let crypto_provider = match crypto_provider.install_default() {
-        Ok(()) => CryptoProvider::get_default().unwrap().clone(),
-        Err(crypto_provider) => crypto_provider,
-    };
-
-    let builder = if let Some(server) = &tls.server {
-        trace!("using TLS server cert at {}", server.cert.display());
-        let pem = fs::read(&server.cert)?;
-
-        let Some(cert) = CertificateDer::pem_slice_iter(&pem).next() else {
-            bail!("empty TLS server cert at {}", server.cert.display())
-        };
-        let cert = cert?;
-
-        // NOTE: pin the leaf; a self-signed CA-marked leaf
-        // (Proton Bridge) fails a normal chain build with
-        // CaUsedAsEndEntity.
-        let fallback = Verifier::new_with_extra_roots(vec![cert.clone()], crypto_provider.clone())?;
-
-        let verifier =
-            pinned::PinnedServerCertVerifier::new(cert, Arc::new(fallback), crypto_provider);
-
-        ClientConfig::builder()
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(verifier))
-    } else {
-        trace!("using platform TLS certs");
-        ClientConfig::builder().with_platform_verifier()?
-    };
-
-    let mut config = if let Some(client) = &tls.client {
-        trace!(
-            "using TLS client cert at {} with key at {}",
-            client.cert.display(),
-            client.key.display()
-        );
-
-        let pem = fs::read(&client.cert)?;
-        let chain = CertificateDer::pem_slice_iter(&pem).collect::<Result<Vec<_>, _>>()?;
-        if chain.is_empty() {
-            bail!("empty TLS client cert at {}", client.cert.display())
-        }
-
-        let pem = fs::read(&client.key)?;
-        let key = PrivateKeyDer::from_pem_slice(&pem)?;
-
-        builder.with_client_auth_cert(chain, key)?
-    } else {
-        builder.with_no_client_auth()
-    };
-
-    config.alpn_protocols = tls
-        .rustls
-        .alpn
-        .iter()
-        .map(|p| p.as_bytes().to_vec())
-        .collect();
-
-    Ok(config)
-}
-
-/// Starts the Native TLS connector of `tls`: pinned or platform trust and
-/// client certificate.
-#[cfg(feature = "native-tls")]
-pub(crate) fn native_tls_builder(tls: &Tls) -> Result<native_tls::TlsConnectorBuilder> {
-    use std::fs;
-
-    use native_tls::{Certificate, Identity, TlsConnector};
-
-    let mut builder = TlsConnector::builder();
-
-    if let Some(server) = &tls.server {
-        trace!("using TLS server cert at {}", server.cert.display());
-        let pem = fs::read(&server.cert)?;
-        let cert = Certificate::from_pem(&pem)?;
-        builder.add_root_certificate(cert);
-    } else {
-        trace!("using platform TLS certs");
-    }
-
-    if let Some(client) = &tls.client {
-        trace!(
-            "using TLS client cert at {} with key at {}",
-            client.cert.display(),
-            client.key.display()
-        );
-        let cert = fs::read(&client.cert)?;
-        let key = fs::read(&client.key)?;
-        builder.identity(Identity::from_pkcs8(&cert, &key)?);
-    }
-
-    Ok(builder)
-}
-
 /// Options for [`Stream::connect_unix`].
 #[derive(Clone, Debug, Default)]
 pub struct UnixConnectOptions {
@@ -479,108 +296,102 @@ pub struct TlsConnectOptions {
     pub retry: Retry,
 }
 
-/// Certificate pinning for the rustls TLS branch.
-#[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-mod pinned {
-    use std::sync::Arc;
+#[derive(Debug)]
+enum StreamKind {
+    Tcp(TcpStream),
+    Unix(UnixStream),
+    #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
+    Rustls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    #[cfg(feature = "native-tls")]
+    NativeTls(native_tls::TlsStream<TcpStream>),
+}
 
-    use rustls::{
-        DigitallySignedStruct, Error, SignatureScheme,
-        client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-        crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature},
-        pki_types::{CertificateDer, ServerName, UnixTime},
-    };
-    use rustls_platform_verifier::Verifier;
+/// The raw I/O, one attempt per call, under whichever variant is open.
+impl StreamKind {
+    /// Secures `tcp` for `host` with the provider `tls` picks.
+    #[cfg(any(
+        feature = "rustls-aws",
+        feature = "rustls-ring",
+        feature = "native-tls"
+    ))]
+    fn secure(host: &str, tcp: TcpStream, tls: &Tls) -> Result<Self, StreamError> {
+        use crate::tls::{self, TlsProvider};
 
-    /// A rustls verifier that pins one server certificate.
-    ///
-    /// The pin is trusted when the server presents it verbatim as its leaf,
-    /// the model self-signed servers need (e.g. Proton Bridge): such a
-    /// certificate is often a CA, which a normal chain build rejects in the
-    /// leaf position (`CaUsedAsEndEntity`).
-    ///
-    /// A different leaf falls back to the pin as an extra trust anchor;
-    /// handshake signatures are always verified through the active crypto
-    /// provider.
-    #[derive(Debug)]
-    pub struct PinnedServerCertVerifier {
-        pinned: CertificateDer<'static>,
-        fallback: Arc<Verifier>,
-        provider: Arc<CryptoProvider>,
-    }
+        match tls::tls_provider(tls.provider.as_ref())? {
+            #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
+            TlsProvider::Rustls => {
+                use std::sync::Arc;
 
-    impl PinnedServerCertVerifier {
-        /// Builds a pinning verifier for `pinned`.
-        ///
-        /// Handshake signatures are verified through `provider`; `fallback`
-        /// handles a server presenting a different leaf.
-        pub fn new(
-            pinned: CertificateDer<'static>,
-            fallback: Arc<Verifier>,
-            provider: Arc<CryptoProvider>,
-        ) -> Self {
-            Self {
-                pinned,
-                fallback,
-                provider,
-            }
-        }
-    }
+                use rustls::{ClientConnection, StreamOwned};
 
-    impl ServerCertVerifier for PinnedServerCertVerifier {
-        fn verify_server_cert(
-            &self,
-            end_entity: &CertificateDer<'_>,
-            intermediates: &[CertificateDer<'_>],
-            server_name: &ServerName<'_>,
-            ocsp_response: &[u8],
-            now: UnixTime,
-        ) -> Result<ServerCertVerified, Error> {
-            if end_entity.as_ref() == self.pinned.as_ref() {
-                return Ok(ServerCertVerified::assertion());
+                let config = tls::rustls_config(tls)?;
+                let name = host.to_string().try_into().map_err(TlsError::ServerName)?;
+                let conn = ClientConnection::new(Arc::new(config), name).map_err(TlsError::from)?;
+
+                debug!("tls stream connected");
+                Ok(Self::Rustls(Box::new(StreamOwned::new(conn, tcp))))
             }
 
-            self.fallback.verify_server_cert(
-                end_entity,
-                intermediates,
-                server_name,
-                ocsp_response,
-                now,
-            )
-        }
+            #[cfg(feature = "native-tls")]
+            TlsProvider::NativeTls => {
+                use native_tls::HandshakeError;
 
-        fn verify_tls12_signature(
-            &self,
-            message: &[u8],
-            cert: &CertificateDer<'_>,
-            dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            verify_tls12_signature(
-                message,
-                cert,
-                dss,
-                &self.provider.signature_verification_algorithms,
-            )
-        }
+                let connector = tls::native_tls_builder(tls)?
+                    .build()
+                    .map_err(TlsError::from)?;
+                let session = connector.connect(host, tcp).map_err(|err| match err {
+                    HandshakeError::Failure(err) => TlsError::NativeTls(err),
+                    HandshakeError::WouldBlock(_) => TlsError::HandshakeWouldBlock,
+                })?;
 
-        fn verify_tls13_signature(
-            &self,
-            message: &[u8],
-            cert: &CertificateDer<'_>,
-            dss: &DigitallySignedStruct,
-        ) -> Result<HandshakeSignatureValid, Error> {
-            verify_tls13_signature(
-                message,
-                cert,
-                dss,
-                &self.provider.signature_verification_algorithms,
-            )
-        }
+                debug!("tls stream connected");
+                Ok(Self::NativeTls(session))
+            }
 
-        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            self.provider
-                .signature_verification_algorithms
-                .supported_schemes()
+            #[allow(unreachable_patterns)]
+            _ => unreachable!(),
+        }
+    }
+
+    /// Refuses a TLS session when no provider is compiled in.
+    #[cfg(not(feature = "rustls-aws"))]
+    #[cfg(not(feature = "rustls-ring"))]
+    #[cfg(not(feature = "native-tls"))]
+    fn secure(_: &str, _: TcpStream, _: &Tls) -> Result<Self, StreamError> {
+        let features = "`rustls-aws`, `rustls-ring` or `native-tls`";
+        Err(TlsError::MissingFeature(features).into())
+    }
+
+    fn read_once(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            StreamKind::Tcp(s) => s.read(buf),
+            StreamKind::Unix(s) => s.read(buf),
+            #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
+            StreamKind::Rustls(s) => s.read(buf),
+            #[cfg(feature = "native-tls")]
+            StreamKind::NativeTls(s) => s.read(buf),
+        }
+    }
+
+    fn write_once(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            StreamKind::Tcp(s) => s.write(buf),
+            StreamKind::Unix(s) => s.write(buf),
+            #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
+            StreamKind::Rustls(s) => s.write(buf),
+            #[cfg(feature = "native-tls")]
+            StreamKind::NativeTls(s) => s.write(buf),
+        }
+    }
+
+    fn flush_once(&mut self) -> io::Result<()> {
+        match self {
+            StreamKind::Tcp(s) => s.flush(),
+            StreamKind::Unix(s) => s.flush(),
+            #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
+            StreamKind::Rustls(s) => s.flush(),
+            #[cfg(feature = "native-tls")]
+            StreamKind::NativeTls(s) => s.flush(),
         }
     }
 }

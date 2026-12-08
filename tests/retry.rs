@@ -1,3 +1,5 @@
+//! # Retry
+//!
 //! The retry strategy over a real socket, which is the only place it
 //! can be seen working: the loop is private, so these drive it the way
 //! a consumer does, through `Read` and `Write` on a connected stream.
@@ -6,7 +8,7 @@
 //! it reports a peer that hung up as a broken pipe on the first write,
 //! where TCP only does once the kernel stops buffering. Each test binds
 //! its own socket file so they can run side by side.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "net"))]
 
 use std::{
     env, fs,

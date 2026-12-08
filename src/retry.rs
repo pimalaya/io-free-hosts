@@ -1,10 +1,10 @@
-//! What a stream does when a socket is not ready yet.
+//! # Retry
 //!
-//! [`Retry`] is the strategy a stream is opened with, and the
-//! loop honoring it lives beside it here, as the `retry` method every
-//! read, write and flush goes through. The strategy is data saying how
-//! long to keep asking; running the operation belongs to the stream,
-//! the only thing holding a socket.
+//! What a [`Stream`] does when its socket is not ready yet. [`Retry`] is
+//! the strategy a stream is opened with, and the loop honoring it lives
+//! beside it here, as the `retry` method every read, write and flush of
+//! [`crate::stream`] goes through. [`NetHost`](crate::net::NetHost) takes
+//! none: its deadlines are its own timeouts.
 
 use std::{
     io, thread,

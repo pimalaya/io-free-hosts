@@ -137,3 +137,12 @@ A proxy handshake SHALL consume nothing past the proxy's reply: the bytes the pr
 - GIVEN an HTTP or SOCKS5 proxy writing its success reply and the target's greeting in one write
 - WHEN `NetHost` connects through it and reads the stream
 - THEN the read gets the greeting
+
+### Requirement: Errors
+
+Parsing, resolving and connecting through a proxy SHALL fail with `ProxyError`, a type of this crate written by hand, one variant per cause, the error it wraps as its `source`. The message an error shows in this spec is its own followed by those of its sources, each after a colon: ``invalid all_proxy: unsupported proxy scheme `htp` in htp://proxy.corp:3128`` is the variable's error, whose source is the URL's. A handshake failing SHALL be `Socks5Handshake` or `HttpHandshake`, holding io-proxy's `ProxyClientError` whole.
+
+#### Scenario: A SOCKS5 proxy closing mid-handshake
+- GIVEN a SOCKS5 proxy ending the stream before its reply is whole
+- WHEN a connection goes through it
+- THEN it fails as `Socks5Handshake` over io-proxy's end-of-stream error, showing `socks5 handshake to imap.example.org:993`

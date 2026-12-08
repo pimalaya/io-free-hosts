@@ -57,3 +57,11 @@ Under native-tls the connector is built, and the files read, at each handshake, 
 - GIVEN a host and one of its profiles
 - WHEN two handshakes of that profile offer the same ALPN list
 - THEN both run on the same configuration, where a third offering another list, or one following `set_profile`, runs on its own
+
+### Requirement: Server certificate
+
+A host accepting TLS as the server SHALL name its certificate in `TlsAccept`: a PEM certificate path, which MAY carry the intermediates after the leaf, a PEM private key path, and the provider and rustls crypto, falling back as `Tls` does. Under native-tls the key SHALL be PKCS#8; under rustls PKCS#1 and SEC1 keys SHALL be read too. Under rustls, `NetHost` SHALL build the server configuration at the first accept offering a given ALPN list and share it with the next accepts offering the same list; `NetHost::set_tls_accept` SHALL drop them. Under native-tls the acceptor is built, and the files read, at each accept.
+
+### Requirement: Errors
+
+Setting up a TLS session SHALL fail with `TlsError`, a type of this crate written by hand: a provider not compiled in (`MissingFeature`, naming the cargo features), a file that cannot be read (`Read`, naming it, the `io::Error` its source), a certificate file holding none (`CertEmpty`), a file that is not PEM, a server name that is not one, and the provider's own error as the source of `Rustls` or `NativeTls`.

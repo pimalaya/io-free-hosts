@@ -1,3 +1,5 @@
+//! # Proxy
+//!
 //! Proxy selection: the connect options, for a call site that carries
 //! its own proxy configuration.
 //!

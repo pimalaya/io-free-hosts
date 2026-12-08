@@ -1,8 +1,8 @@
 # Stream [![Documentation](https://img.shields.io/docsrs/pimalaya-stream?style=flat&logo=docs.rs&logoColor=white)](https://docs.rs/pimalaya-stream/latest/pimalaya_stream) [![Matrix](https://img.shields.io/badge/chat-%23pimalaya-blue?style=flat&logo=matrix&logoColor=white)](https://matrix.to/#/#pimalaya:matrix.org) [![Mastodon](https://img.shields.io/badge/news-%40pimalaya-blue?style=flat&logo=mastodon&logoColor=white)](https://fosstodon.org/@pimalaya) [![Sponsor](https://img.shields.io/badge/sponsor-pink?style=flat&logo=github-sponsors&logoColor=white)](https://pimalaya.org/sponsor/)
 
-Blocking stream and TLS utils for Pimalaya
+Standard, blocking host of io-free coroutines
 
-It opens the streams those clients run on: TCP, TLS and Unix-domain sockets, proxy resolution, and the plain-to-TLS upgrade STARTTLS needs. Anyone building a client on io-imap, io-smtp, io-http or a sibling is a first-class consumer.
+A library built on [io-free](https://github.com/pimalaya/io-free) never touches the system: its coroutines yield whenever they need I/O, and the host performs it. This crate is that host for a std application. Each concern has its own host behind its own cargo feature, so an application only pulls what its coroutines ask for. It is also where the TLS provider is picked: libraries on io-free declare none.
 
 ## Table of contents
 
@@ -17,14 +17,17 @@ It opens the streams those clients run on: TCP, TLS and Unix-domain sockets, pro
 
 ## Features
 
-- **Blocking stream**: one handle over TCP, Unix-domain sockets or TLS, with the STARTTLS upgrade.
-- **Proxy**: tunnel through SOCKS5 or HTTP `CONNECT`, read from the ambient proxy variables by default.
-- **Retry**: a socket that is not ready yet is retried instead of ending the exchange.
-- **Mutual TLS**: a client certificate is presented when the server asks for one.
-- **TLS**: Rustls (`rustls-ring` default, `rustls-aws`) or Native TLS (`native-tls`).
+- **Network** (`net`): `NetHost` connects TCP and Unix-domain streams, reads and writes them, secures them with TLS as a client or as a server, and binds UDP sockets.
+- **Proxy** (`net`): connections tunnel through SOCKS5 or HTTP `CONNECT`, read from the ambient proxy variables by default.
+- **TLS**: Rustls (`rustls-ring` default, `rustls-aws`) or Native TLS (`native-tls`), with mutual TLS and a pinned server certificate.
+- **Filesystem** (`fs`): `FsHost` answers file and directory requests with `std::fs`, and keeps files open for locks.
+- **Process** (`process`): `ProcessHost` runs programs.
+- **Time** (`time`): `TimeHost` answers the clock and the sleeps, interruptible from another thread.
+- **Random** (`random`): `RandomHost` draws random bytes from the operating system.
+- **Blocking stream** (`net`): `Stream`, one `Read + Write` handle over TCP, Unix-domain sockets or TLS, with its retry strategy, for a client not on io-free.
 
 > [!TIP]
-> pimalaya-stream is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate TLS providers. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/pimalaya-stream/latest/features).
+> pimalaya-stream is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate each host and the TLS providers. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/pimalaya-stream/latest/features).
 
 ## Usage
 

@@ -1,4 +1,6 @@
-//! Blocking std answer to io-free's random bytes.
+//! # Random
+//!
+//! The blocking std answer to io-free's random bytes.
 //!
 //! A coroutine has no source of random bytes: one needing a nonce, a
 //! boundary or a unique name asks [`RandomBytes`], and the application
