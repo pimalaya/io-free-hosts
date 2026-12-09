@@ -2,7 +2,7 @@
 
 Hosts for io-free coroutines
 
-A library built on [io-free](https://github.com/pimalaya/io-free) never touches the system: its coroutines yield whenever they need I/O, and the host performs it. This crate holds those hosts, one per capability, each behind its own cargo feature, so an application only pulls what its coroutines ask for. It is also where the TLS provider is picked: libraries on io-free declare none.
+A library built on [io-free](https://github.com/pimalaya/io-free) never touches the system: its coroutines yield whenever they need I/O, and the application's catalogue performs it. This crate holds the modules of that catalogue, one per slot, each behind its own cargo feature: an application names them in its `app!` and runs every protocol's coroutines on the `App` it gets. It is also where the TLS provider and the proxy are configured: libraries on io-free declare neither.
 
 This crate was named pimalaya-stream up to 0.4.x, which stays on crates.io with its blocking `Stream`.
 
@@ -19,16 +19,14 @@ This crate was named pimalaya-stream up to 0.4.x, which stays on crates.io with 
 
 ## Features
 
-- **Network** (`net`): `NetHostStd` connects TCP and Unix-domain streams, reads and writes them, secures them with TLS as a client or a server, and binds UDP sockets.
-- **TLS**: Rustls (`rustls-ring`, `rustls-aws`) or Native TLS (`native-tls`), with mutual TLS and a pinned server certificate.
-- **Filesystem** (`fs`): `FsHostStd` answers file and directory requests, and holds files open for their locks.
-- **Process** (`process`): `ProcessHostStd` runs programs.
-- **Time** (`time`): `TimeHostStd` answers the clock and the sleeps, interruptible from another thread.
-- **Random** (`random`): `RandomHost` draws random bytes from the operating system.
+- **Network** (`net`): TCP, Unix-domain and TLS streams as a client or a server, and UDP sockets, from your settings.
+- **Proxies**: SOCKS5 per profile, or the environment's `ALL_PROXY` and `NO_PROXY`, TLS still ending at the server.
+- **TLS**: Rustls (`rustls-ring`, `rustls-aws`) or Native TLS (`native-tls`), mutual TLS, a pinned server certificate.
+- **System** (`env`, `fs`, `process`, `time`, `random`): environment, files and locks, programs, clock, random bytes.
+- **Notifications** (`notify-dbus`, `notify-zbus`): desktop notifications over libdbus or zbus, blocking or async.
+- **Swappable**: each module fills one slot of your `app!`, so your own module or a test's takes its place in a line.
 
-The hosts above are blocking, under the `std` runtime feature, which the default (`std` and `rustls-ring`) turns on.
-
-A host knows no proxy: an application tunnels through one by composing the handshakes of [io-proxy](https://github.com/pimalaya/io-proxy) in its own connect coroutine.
+The modules above are blocking, under the `std` runtime feature, which the default (`std`, `env` and `rustls-ring`) turns on.
 
 > [!TIP]
 > io-free-hosts is written in [Rust](https://www.rust-lang.org/) and uses [cargo features](https://doc.rust-lang.org/cargo/reference/features.html) to gate each capability, runtime and TLS provider. The default feature set is declared in [Cargo.toml](./Cargo.toml) or on [docs.rs](https://docs.rs/crate/io-free-hosts/latest/features).

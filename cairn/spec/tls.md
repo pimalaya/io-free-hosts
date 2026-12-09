@@ -47,18 +47,18 @@ Both backends SHALL present it. Under native-tls the key SHALL be PKCS#8; under 
 
 ### Requirement: One rustls configuration per profile
 
-Under rustls, `NetHostStd` SHALL build the client configuration of a profile (crypto provider, trust, client certificate) at its first handshake offering a given ALPN list, and SHALL share it with the next handshakes of that profile offering the same list, so the TLS sessions it remembers are resumed between the connections of one host and the platform verifier is built once. `NetHostStd::set_profile` SHALL drop the configurations of the profile it sets: a server or client certificate file changed on disk is read again only after it. A configuration failing to build is not kept, the next handshake building it again.
+Under rustls, `NetHostStd` SHALL build the client configuration of a profile (crypto provider, trust, client certificate) at its first handshake offering a given ALPN list, and SHALL share it with the next handshakes of that profile offering the same list, so the TLS sessions it remembers are resumed between the connections of one host and the platform verifier is built once. The configurations SHALL be kept for the host's life: a server or client certificate file changed on disk is read again by a new host, an application building its `App` again. A configuration failing to build is not kept, the next handshake building it again.
 
 Under native-tls the connector is built, and the files read, at each handshake.
 
 #### Scenario: Two handshakes of one profile
 - GIVEN a host and one of its profiles
 - WHEN two handshakes of that profile offer the same ALPN list
-- THEN both run on the same configuration, where a third offering another list, or one following `set_profile`, runs on its own
+- THEN both run on the same configuration, where a third offering another list, or one of another host, runs on its own
 
 ### Requirement: Server certificate
 
-A host accepting TLS as the server SHALL name its certificate in `TlsAccept`: a PEM certificate path, which MAY carry the intermediates after the leaf, a PEM private key path, and the provider and rustls crypto, falling back as `Tls` does. Under native-tls the key SHALL be PKCS#8; under rustls PKCS#1 and SEC1 keys SHALL be read too. Under rustls, `NetHostStd` SHALL build the server configuration at the first accept offering a given ALPN list and share it with the next accepts offering the same list; `NetHostStd::set_tls_accept` SHALL drop them. Under native-tls the acceptor is built, and the files read, at each accept.
+A host accepting TLS as the server SHALL name its certificate in `TlsAccept`: a PEM certificate path, which MAY carry the intermediates after the leaf, a PEM private key path, and the provider and rustls crypto, falling back as `Tls` does. Under native-tls the key SHALL be PKCS#8; under rustls PKCS#1 and SEC1 keys SHALL be read too. Under rustls, `NetHostStd` SHALL build the server configuration at the first accept offering a given ALPN list and share it with the next accepts offering the same list, for the host's life. Under native-tls the acceptor is built, and the files read, at each accept.
 
 ### Requirement: Errors
 

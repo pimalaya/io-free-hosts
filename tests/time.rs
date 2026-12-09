@@ -2,12 +2,11 @@
 //!
 //! `TimeHostStd`: a monotonic clock from the host's creation, sleeps run to
 //! their end or interrupted by a flag raised from another thread, and a
-//! coroutine answered through `answer_now` and `answer_sleep`.
+//! coroutine answered by the module on a catalogue.
 
 #![cfg(all(feature = "time", feature = "std"))]
 
 use std::{
-    pin::pin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -16,20 +15,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use io_free::{
-    buffer::ReadBuffer,
-    io::Io,
-    pump::{Pump, PumpState},
-    time::{TimeInterrupted, TimeNow, TimeSleep},
-    vocab,
-};
+use io_free::{app, run::Run, time::TimeInterrupted};
 use io_free_hosts::time::std::TimeHostStd;
 
-vocab! {
-    App, AppYield, AppOutput {
-        Now(TimeNow),
-        Sleep(TimeSleep),
-    }
+app! {
+    time: io_free_hosts::time::std;
 }
 
 #[test]
@@ -106,33 +96,28 @@ fn an_interruptible_sleep_keeps_to_its_deadline() {
 }
 
 #[test]
-fn a_coroutine_is_answered_by_the_host() {
-    let host = TimeHostStd::new();
+fn a_coroutine_is_answered_by_the_module() {
+    let mut app = App::new(&());
 
-    let coroutine = async {
-        let io = Io::<App>::new();
+    let output = app.run(|io| async move {
         let before = io.now().await;
         io.sleep(Duration::from_millis(10)).await?;
         let after = io.now().await;
         Ok::<_, TimeInterrupted>(after - before)
-    };
-
-    let coroutine = pin!(coroutine);
-    let mut pump = Pump::<App, _, _>::new(coroutine, ReadBuffer::new(4, 64));
-
-    let output = loop {
-        match pump.resume() {
-            PumpState::Yielded {
-                request: AppYield::Now(()),
-                answer,
-            } => host.answer_now(answer),
-            PumpState::Yielded {
-                request: AppYield::Sleep(duration),
-                answer,
-            } => host.answer_sleep(duration, answer),
-            PumpState::Complete(output) => break output,
-        }
-    };
+    });
 
     assert!(output.unwrap() >= Duration::from_millis(10));
+}
+
+/// An application replaces the module its `App` built to interrupt its
+/// sleeps.
+#[test]
+fn a_catalogue_takes_an_interruptible_module() {
+    let flag = Arc::new(AtomicBool::new(true));
+    let mut app = App::new(&());
+    app.modules.time = TimeHostStd::interruptible(flag, Duration::from_millis(1));
+
+    let slept = app.run(|io| io.sleep(Duration::MAX));
+
+    assert_eq!(slept, Err(TimeInterrupted));
 }

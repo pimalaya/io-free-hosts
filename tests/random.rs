@@ -1,43 +1,23 @@
 //! # Random
 //!
-//! `RandomHost` through `answer_bytes`: exactly the bytes asked, drawn from
-//! the operating system's secure source.
+//! `RandomHost` as the random module of a catalogue: exactly the bytes
+//! asked, drawn from the operating system's secure source.
 
 #![cfg(feature = "random")]
 
-use std::pin::pin;
+use io_free::{app, io::Io, random::RandomError, run::Run};
 
-use io_free::{
-    buffer::ReadBufferNone,
-    io::Io,
-    pump::{Pump, PumpState},
-    random::{RandomBytes, RandomError},
-    vocab,
-};
-use io_free_hosts::random::RandomHost;
+const IO: Io<AppVocab> = Io::new();
 
-const IO: Io<App> = Io::new();
-
-vocab! {
-    App, AppYield, AppOutput {
-        Random(RandomBytes),
-    }
+app! {
+    random: io_free_hosts::random;
 }
 
-/// Runs `coroutine` to its end, answering it with [`RandomHost`].
+/// Runs `coroutine` to its end on a catalogue holding [`RandomHost`].
+///
+/// [`RandomHost`]: io_free_hosts::random::RandomHost
 fn run<T>(coroutine: impl Future<Output = T>) -> T {
-    let coroutine = pin!(coroutine);
-    let mut pump = Pump::<App, _, _>::new(coroutine, ReadBufferNone::default());
-
-    loop {
-        match pump.resume() {
-            PumpState::Yielded {
-                request: AppYield::Random(len),
-                answer,
-            } => RandomHost.answer_bytes(len, answer),
-            PumpState::Complete(output) => break output,
-        }
-    }
+    App::new(&()).run(|_| coroutine)
 }
 
 fn bytes(len: usize) -> Result<Vec<u8>, RandomError> {

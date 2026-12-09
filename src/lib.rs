@@ -2,25 +2,53 @@
 
 //! # io-free-hosts
 //!
-//! Hosts for [io-free] coroutines: the code that performs the I/O a
-//! coroutine asks for. One module per capability, each behind its feature:
-//! [`net`], [`fs`], [`process`], [`time`] and [`random`]. A host lives in
-//! the runtime submodule of its capability ([`net::std::NetHostStd`]), the
-//! `std` feature bringing the blocking ones.
+//! The modules of an [io-free] application's catalogue: the code performing
+//! the I/O its coroutines ask for. An application names them in its `app!`,
+//! one line per slot, and runs every protocol's coroutines on the `App` it
+//! generates:
 //!
-//! [`tls`] holds the network settings an application fills in. The TLS
-//! provider is picked here (`rustls-ring`, `rustls-aws` or `native-tls`),
-//! so a library on io-free declares none.
+//! ```rust,ignore
+//! io_free::app! {
+//!     net: io_free_hosts::net::std;
+//!     env: io_free_hosts::env::std;
+//!     time: io_free_hosts::time::std;
+//! }
 //!
-//! A host knows no proxy: an application tunnels through one by composing
-//! io-proxy's handshakes in its own connect coroutine.
+//! let mut app = App::new(&config);
+//! let greeting = app.run(|io| session_open(io, &account));
+//! ```
+//!
+//! Each module is a plain Rust module exporting `Module<'a>` and `Slot`, its
+//! host implementing `io_free::app::Module` and `io_free::app::Serve` (or
+//! `ServeAsync`) for what it serves: [`net`], [`env`](mod@env), [`fs`],
+//! [`process`], [`time`] and [`random`], each behind its feature, the
+//! blocking ones in the `std` runtime submodule; [`notify`] behind one
+//! feature per D-Bus library. An application overrides one by naming its
+//! own module instead.
+//!
+//! `App::new(&config)` builds each module from its view of the
+//! configuration: the net module from a [`net::view::NetView`], the
+//! others from nothing. Coroutines decide, hosts execute: the net module
+//! answers a library's `NetConnect` through its own coroutine,
+//! [`net::connect::net_connect`], which reads the profile's proxy (or the
+//! environment's, through `EnvGet`), opens the streams, runs the SOCKS5
+//! handshake and upgrades to TLS through the same catalogue. The host
+//! itself knows no proxy.
+//!
+//! [`tls`] holds the TLS settings of a profile. The TLS provider is picked
+//! here (`rustls-ring`, `rustls-aws` or `native-tls`), so a library on
+//! io-free declares none.
 //!
 //! [io-free]: https://github.com/pimalaya/io-free
 
+#[cfg(feature = "env")]
+pub mod env;
 #[cfg(feature = "fs")]
 pub mod fs;
 #[cfg(feature = "net")]
 pub mod net;
+#[cfg(any(feature = "notify-dbus", feature = "notify-zbus"))]
+pub mod notify;
 #[cfg(feature = "process")]
 pub mod process;
 #[cfg(feature = "random")]

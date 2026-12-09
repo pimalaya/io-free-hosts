@@ -26,7 +26,7 @@ use crate::net::std::{
     transport::NetTransport,
 };
 
-impl NetHostStd {
+impl NetHostStd<'_> {
     /// Opens a stream with the settings of `profile`, running the TLS
     /// handshake for a TLS endpoint.
     ///
@@ -38,7 +38,7 @@ impl NetHostStd {
         profile: NetProfile,
     ) -> Result<Handle, NetError> {
         let settings = settings(&mut self.profiles, profile)?;
-        let timeout = self.connect_timeout.map(socket_timeout);
+        let timeout = self.view.connect_timeout.map(socket_timeout);
         let connect_failed = |err: io::Error| match timeout {
             Some(_) if is_timeout(&err) => NetError::TimedOut,
             _ => NetError::failed(err),

@@ -1,11 +1,9 @@
 //! # Time std
 //!
-//! [`TimeHostStd`], the blocking host of io-free's [`TimeNow`] and
-//! [`TimeSleep`]: a monotonic clock, and sleeps another thread may
-//! interrupt.
-//!
-//! [`TimeNow`]: io_free::time::TimeNow
-//! [`TimeSleep`]: io_free::time::TimeSleep
+//! [`TimeHostStd`], the blocking time module of an application's catalogue:
+//! a monotonic clock, and sleeps another thread may interrupt. An
+//! application wanting them interruptible replaces the module its `App`
+//! built with one of [`TimeHostStd::interruptible`].
 
 use std::{
     sync::{
@@ -17,9 +15,11 @@ use std::{
 };
 
 use io_free::{
+    app::{self, Serve},
     buffer::HostBuffers,
     pump::Answer,
-    time::{TimeInterrupted, TimeNow, TimeSleep},
+    slot,
+    time::{Time, TimeInterrupted, TimeIo, TimeNow, TimeSleep, TimeYield},
     vocab::Yields,
 };
 use log::trace;
@@ -95,26 +95,6 @@ impl TimeHostStd {
             }
         }
     }
-
-    /// Answers a [`TimeNow`] with [`Self::now`].
-    ///
-    /// For a vocabulary entry `Now(TimeNow)`, its arm is `Yield::Now(()) =>
-    /// host.answer_now(answer)`.
-    pub fn answer_now<V: Yields<TimeNow>, B: HostBuffers>(&self, answer: Answer<'_, V, B>) {
-        answer.reply(V::reply(self.now()));
-    }
-
-    /// Answers a [`TimeSleep`] of `duration` with [`Self::sleep`].
-    ///
-    /// For a vocabulary entry `Sleep(TimeSleep)`, its arm is
-    /// `Yield::Sleep(duration) => host.answer_sleep(duration, answer)`.
-    pub fn answer_sleep<V: Yields<TimeSleep>, B: HostBuffers>(
-        &self,
-        duration: Duration,
-        answer: Answer<'_, V, B>,
-    ) {
-        answer.reply(V::reply(self.sleep(duration)));
-    }
 }
 
 impl Default for TimeHostStd {
@@ -122,3 +102,32 @@ impl Default for TimeHostStd {
         Self::new()
     }
 }
+
+/// Built from nothing, its clock starting then, its sleeps uninterruptible.
+impl app::Module<'_> for TimeHostStd {
+    type Vocab = Time;
+    type View = ();
+
+    fn new((): ()) -> Self {
+        Self::new()
+    }
+}
+
+/// Serves io-free's time group with [`TimeHostStd::now`] and
+/// [`TimeHostStd::sleep`].
+impl<V: TimeIo> Serve<Time, V> for TimeHostStd {
+    fn serve<B: HostBuffers>(&mut self, ask: TimeYield, answer: Answer<'_, V, B>) {
+        match ask {
+            TimeYield::Now(()) => answer.reply(<V as Yields<TimeNow>>::reply(self.now())),
+            TimeYield::Sleep(duration) => {
+                answer.reply(<V as Yields<TimeSleep>>::reply(self.sleep(duration)));
+            }
+        }
+    }
+}
+
+/// The module `app!` reads.
+pub type Module<'a> = TimeHostStd;
+
+/// Its slot.
+pub type Slot = slot::Time;

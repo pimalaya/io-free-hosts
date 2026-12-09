@@ -6,11 +6,11 @@ status: current
 
 # Filesystem
 
-The blocking std answers to io-free's filesystem group, under the `fs` and `std` features, shared by every crate whose coroutines read and write files (io-maildir, io-vdir, io-mbox). A coroutine asks for one path per request, and `FsHostStd` answers it with std::fs, holding open the files an application asks it to keep.
+The blocking fs module of an application's catalogue, answering io-free's filesystem group, under the `fs` and `std` features, shared by every crate whose coroutines read and write files (io-maildir, io-vdir, io-mbox). A coroutine asks for one path per request, and `FsHostStd` answers it with std::fs, holding open the files an application asks it to keep.
 
 ### Requirement: One answer per filesystem request
 
-Under the `fs` and `std` features, `FsHostStd` SHALL answer every request of io-free's filesystem group with std::fs through `answer`, its only public request method beside `hold` and `release`. Each request SHALL open what it needs and close it before answering. A missing path or parent SHALL be answered `FsError::NotFound`, a file standing where a directory is expected (`ENOTDIR`) included, though a directory renamed over a file is `Failed`, a path taken `AlreadyExists`, a refusal `PermissionDenied`, and any other failure `Failed` with the `io::Error` whole as its source. A write from a file's end that fails SHALL restore the file's length. A file copied onto itself, the two paths leading to one file however spelled, SHALL be refused with `Failed` of kind `InvalidInput`, the file left whole; a copy SHALL give the target the source's permissions. A directory entry's kind SHALL follow a symbolic link, a link to nothing being `Missing` with `link` set; an entry renamed or removed between the listing and the reading of its kind SHALL be `Missing` with `link` unset, a symbolic link included (the link followed and the link itself both missing), so a reader tells a dangling link it skips from an entry gone it looks for again; a name that is not valid UTF-8 SHALL be given lossily, a request naming it reaching the file whose name that lossy one is, if any. Outside Unix, a file the host may not write and a directory SHALL be answered synced.
+Under the `fs` and `std` features, `FsHostStd` SHALL answer every request of io-free's filesystem group with std::fs through its `Serve`, its only public request surface beside `hold` and `release`. Each request SHALL open what it needs and close it before answering. A missing path or parent SHALL be answered `FsError::NotFound`, a file standing where a directory is expected (`ENOTDIR`) included, though a directory renamed over a file is `Failed`, a path taken `AlreadyExists`, a refusal `PermissionDenied`, and any other failure `Failed` with the `io::Error` whole as its source. A write from a file's end that fails SHALL restore the file's length. A file copied onto itself, the two paths leading to one file however spelled, SHALL be refused with `Failed` of kind `InvalidInput`, the file left whole; a copy SHALL give the target the source's permissions. A directory entry's kind SHALL follow a symbolic link, a link to nothing being `Missing` with `link` set; an entry renamed or removed between the listing and the reading of its kind SHALL be `Missing` with `link` unset, a symbolic link included (the link followed and the link itself both missing), so a reader tells a dangling link it skips from an entry gone it looks for again; a name that is not valid UTF-8 SHALL be given lossily, a request naming it reaching the file whose name that lossy one is, if any. Outside Unix, a file the host may not write and a directory SHALL be answered synced.
 
 #### Scenario: A file created new over one there
 - GIVEN a file holding `first`
@@ -60,3 +60,12 @@ Under the `fs` and `std` features, `FsHostStd` SHALL answer every request of io-
 - GIVEN a held file in a directory the host may not write
 - WHEN a coroutine removes the file, or the directory recursively
 - THEN it gets the failure, and the file stays held
+
+### Requirement: A catalogue module
+
+`fs::std` SHALL export `Module<'a>`, naming `FsHostStd`, and `Slot`, naming io-free's `slot::Fs`. The module SHALL be built from nothing, holding no file, and SHALL serve io-free's filesystem group; the application reaches `hold` and `release` through its `App`'s modules.
+
+#### Scenario: A file held through the catalogue
+- GIVEN an `App` holding `fs::std`
+- WHEN the application holds a file through `app.modules.fs` and a coroutine run on the `App` writes it
+- THEN the write goes through the held descriptor

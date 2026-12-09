@@ -7,11 +7,14 @@ change: the-net-module
 
 Driven by io-free's the-app-catalogue, phase 3, after its spike and its phase 2.
 
-- [ ] delta.md from the spike's shapes
-- [ ] `Serve` for every host, modules declared with `host!`
-- [ ] `NetHostStd` built from the net module's view
-- [ ] The net decision coroutine: direct, SOCKS5, HTTP `CONNECT`, `System` through `EnvGet`, `no_proxy`, then `NetTlsUpgrade` to the target
-- [ ] The view type: profiles with TLS, proxy, credentials as `SecretString`
-- [ ] `env::std`, `notify::*` backends
-- [ ] Live proxy tests against Docker SOCKS5 and HTTP proxies, through `app!`
-- [ ] Fold into spec, log, CHANGELOG, archive
+- [x] delta.md from the spike's shapes
+- [x] `Serve` for every host, modules in the slot form (`Module<'a>`, `Slot`), `host!` having been superseded: `net::std`, `env::std`, `fs::std`, `process::std`, `time::std`, `random`, `notify::dbus`, `notify::zbus`
+- [x] `NetHostStd` built from the net module's view, no constructor argument or setter left
+- [x] The net decision coroutine: direct, SOCKS5 (io-socks), `System` through `EnvGet`, `no_proxy` as a pure function, then `NetTlsUpgrade` to the target; the proxy stream closed on any handshake failure
+- [ ] HTTP `CONNECT` through io-http's handshake, once io-http's adaptation lands (`url` optional, `http_connect` usable); until then `NetProxy::Http` fails with `NetProxyError::HttpUnsupported`
+- [x] The view type: profiles with TLS, proxy, credentials as `SecretString`; connect, read and write timeouts; the server certificate
+- [x] `env::std`, `notify::dbus` (libdbus, `vendored`) and `notify::zbus` (blocking and asynchronous); Android supplies its own module
+- [x] Live proxy tests against a Docker SOCKS5 proxy, through `app!` (tests/proxy.sh, tests/proxy.rs)
+- [ ] Live proxy tests against a Docker HTTP proxy, with HTTP `CONNECT`
+- [x] Fold into spec, log, CHANGELOG
+- [ ] Archive, once HTTP `CONNECT` is wired

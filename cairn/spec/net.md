@@ -6,14 +6,32 @@ status: current
 
 # Net
 
-The blocking std answers to io-free's network requests, under the `net` and `std` features. A protocol crate on io-free opens no socket: its coroutines ask to connect, to secure a stream with TLS, to read, to write, to close and to send datagrams, and the application answers. `NetHostStd` is that answer, so a protocol crate declares no TLS feature and the application picks the provider here. A stream is a plain socket, TCP or Unix-domain, secured in place when asked, as the client or as the server of the handshake: under Rustls the session sits beside the socket, ciphering each write and deciphering each read, under Native TLS it owns the socket, and either way the handle the coroutine holds never changes.
+The blocking net module of an application's catalogue, under the `net` and `std` features. A protocol crate on io-free opens no socket: its coroutines ask to connect, to secure a stream with TLS, to read, to write, to close and to send datagrams, and the application's catalogue answers. `net::std` is that module: `NetHostStd`, built from the application's `NetView`, answers every request plainly but `NetConnect`, which its front answers by deciding the route (see proxy), so a protocol crate declares no TLS feature and no proxy, and the application picks the provider here. A stream is a plain socket, TCP or Unix-domain, secured in place when asked, as the client or as the server of the handshake: under Rustls the session sits beside the socket, ciphering each write and deciphering each read, under Native TLS it owns the socket, and either way the handle the coroutine holds never changes.
+
+### Requirement: The net module of a catalogue
+
+`net::std` SHALL export `Module<'a>`, naming `NetHostStd<'a>`, and `Slot`, naming io-free's `slot::Net`, so an application names it in its `app!` as `net: io_free_hosts::net::std;`. `NetHostStd` SHALL be built from a `NetView` only (`NetHostStd::new(&view)`, or `Module::new` from the application's configuration through `AsRef<NetView>`), its profiles, deadlines and server certificate read from it for the host's life: no constructor argument and no setter SHALL be left for an application to pass, since a forgotten proxy would connect directly and silently. `NetView` SHALL implement `AsRef<NetView>`, so a configuration that is the view alone builds an `App`. The module's `Serve<Net, V>` SHALL ask the catalogue's vocabulary for the stream requests, `NetOpen` and `EnvGet`: a catalogue naming it names an env module too.
+
+#### Scenario: A configuration projecting its network settings
+- GIVEN an application whose configuration implements `AsRef<NetView>`
+- WHEN it builds its `App` holding `net::std` and `env::std`
+- THEN a library's session runs on it with the TLS, the proxy and the deadlines of that view, and nothing else to set
+
+### Requirement: A connection decided by the front
+
+`NetHostStd` SHALL answer every `NetConnect` through its front, `net::connect::net_connect` run on the same catalogue over the view it was built from, the handle that coroutine ends with answering the library. A `NetConnect` reaching `serve`, which no catalogue does, SHALL be refused with `NetError::Failed` over an `io::Error` of kind `Unsupported`, never opened directly. `NetOpen` SHALL open the endpoint itself, as `connect` does.
+
+#### Scenario: A library connecting
+- GIVEN an `App` holding `net::std`, whose view names a SOCKS5 proxy
+- WHEN a library's session asks `NetConnect` to a server
+- THEN the host sees a `NetOpen` to the proxy, the handshake's writes and reads, and the session gets the stream to the server
 
 ### Requirement: io-free network answers
 
 Under the `net` and `std` features, `NetHostStd` SHALL answer the io-free network requests for a blocking std application, one public method per request: `connect`, `tls_upgrade`, `tls_accept`, `read`, `write`, `close`, `bind` and `send_to`.
 
 - `connect` opens TCP directly (an IPv6 literal taken with or without brackets), implicit TLS with the provider the TLS of its profile picks, or a Unix-domain socket, and returns a new handle; handles count from 0, streams and datagram sockets counting together.
-- `tls_upgrade` secures a plain TCP stream in place under the same handle as the client of the handshake, refusing a host other than the one the stream connected to and any stream that is not plain TCP.
+- `tls_upgrade` secures a plain TCP stream in place under the same handle as the client of the handshake, verifying the certificate against the name its request asks, whatever the stream connected to (through a proxy, the stream connected to the proxy and the name is the target's), and refuses a stream naming no host (an attached one) and any stream that is not plain TCP.
 - `tls_accept` secures a plain TCP stream in place under the same handle as the server of the handshake (see "TLS accepted as the server").
 - `read` deciphers when the stream is secured; under a timeout, the one the read asks or else the host's read deadline, a socket read that waits longer answers `NetError::TimedOut`.
 - `write` sends every byte, ciphered when secured, before returning.
@@ -21,18 +39,23 @@ Under the `net` and `std` features, `NetHostStd` SHALL answer the io-free networ
 - The ALPN list of each handshake is the one its request names, under Rustls and Native TLS alike.
 - A timeout passing answers `NetError::TimedOut`; every other failure keeps its source chain inside `NetError::Failed`.
 
+#### Scenario: An upgrade verifying the name it asks
+- GIVEN two plain streams opened to `127.0.0.1`, a server there holding a certificate for `localhost` alone
+- WHEN one is upgraded asking `localhost` and the other asking `example.org`
+- THEN the first handshake succeeds and the second fails
+
 ### Requirement: One answer per network request
 
-`NetHostStd::answer` SHALL answer each request of io-free's network group with the method matching it, and SHALL remove a stream's read buffer when it answers its close. `NetHostStd::answer_tls_accept` SHALL answer `NetTlsAccept`, out of the group, with `tls_accept`, and `NetHostStd::answer_datagram` each request of io-free's datagram group (see "Datagram sockets").
+`NetHostStd` SHALL implement io-free's `Serve` for io-free's network group (see "A connection decided by the front"), answering each other request with the method matching it and removing a stream's read buffer when it answers its close; for `NetTlsAccept`, out of the group, with `tls_accept`; and for io-free's datagram group (see "Datagram sockets"). No catalogue module fills the datagram slot, whose sockets the net slot's `NetClose` closes: the datagram `Serve` is for a pump written by hand.
 
 #### Scenario: A stream closed
 - GIVEN a stream whose read buffer holds unread bytes
-- WHEN `answer` answers its close
+- WHEN the host serves its close
 - THEN the socket is closed and the buffer is gone
 
 ### Requirement: Network settings per profile
 
-`NetHostStd` SHALL hold one TLS configuration per `NetProfile`, the one given to `new` as profile 0, and no proxy: an application tunnels through one by composing io-proxy's handshakes in its own connect coroutine. A connection over implicit TLS SHALL be secured with its profile's TLS; a STARTTLS upgrade SHALL use the TLS of the profile its stream was opened with. A connection naming a profile the host does not hold SHALL fail. Under rustls, the handshakes of one profile share one configuration per ALPN list (see tls, "One rustls configuration per profile").
+`NetHostStd` SHALL hold one TLS configuration per profile of its view (`NetView::profiles`, profile 0 alone with the default TLS in `NetView::default`). Each profile also names its proxy (see proxy), which the host never reads: the front decides the route, the host opens what it is asked. A connection over implicit TLS SHALL be secured with its profile's TLS; a STARTTLS upgrade, and the upgrade past a tunnel, SHALL use the TLS of the profile its stream was opened with. A connection naming a profile the host does not hold SHALL fail. Under rustls, the handshakes of one profile share one configuration per ALPN list (see tls, "One rustls configuration per profile").
 
 #### Scenario: Two trusts on one host
 - GIVEN a host whose profile 0 trusts the system roots and whose profile 1 trusts a private CA
@@ -54,7 +77,7 @@ Under the `net` and `std` features, `NetHostStd` SHALL answer the io-free networ
 
 ### Requirement: Connect and write deadlines
 
-`NetHostStd` SHALL hold a connect timeout and a write timeout for all its profiles, both `None` by default, set by `set_connect_timeout` and `set_write_timeout`. Under a connect timeout, each socket operation of opening a stream SHALL wait that long at most: the TCP connect to each address the name resolves to and the TLS handshake of an implicit TLS endpoint, of `tls_upgrade` and of `tls_accept`, under each TLS provider. Those timeouts SHALL NOT bound a later request, each setting the timeout it wants (see "Socket timeouts set only when they change"). Under a write timeout, each socket write of `write` SHALL wait that long at most, and a write timing out SHALL drop its stream. Under rustls, the records a session sends while `read` reads (an alert refusing a TLS 1.2 renegotiation) SHALL wait the write timeout too, a write failing there dropping the stream; rustls holds a key update back for the next write. Under native-tls the platform library decides what a read sends, each such write waiting the write timeout too, one timing out being a socket not ready to the read. A timeout passing SHALL answer `NetError::TimedOut`, and a zero timeout SHALL stand for the shortest a socket takes. Without timeouts, connects and writes SHALL wait as long as the peer takes. The connect timeout bounds each address apart, so a name resolving to several addresses may take it once per address. The name resolution and the connect of a Unix-domain socket are not bounded, std offering no timeout for either: only the system resolver's own timeouts end a resolution.
+`NetHostStd` SHALL hold a connect timeout and a write timeout for all its profiles, `NetView::connect_timeout` and `NetView::write_timeout`, both `None` by default. Under a connect timeout, each socket operation of opening a stream SHALL wait that long at most: the TCP connect to each address the name resolves to and the TLS handshake of an implicit TLS endpoint, of `tls_upgrade` and of `tls_accept`, under each TLS provider. Those timeouts SHALL NOT bound a later request, each setting the timeout it wants (see "Socket timeouts set only when they change"). Under a write timeout, each socket write of `write` SHALL wait that long at most, and a write timing out SHALL drop its stream. Under rustls, the records a session sends while `read` reads (an alert refusing a TLS 1.2 renegotiation) SHALL wait the write timeout too, a write failing there dropping the stream; rustls holds a key update back for the next write. Under native-tls the platform library decides what a read sends, each such write waiting the write timeout too, one timing out being a socket not ready to the read. A timeout passing SHALL answer `NetError::TimedOut`, and a zero timeout SHALL stand for the shortest a socket takes. Without timeouts, connects and writes SHALL wait as long as the peer takes. The connect timeout bounds each address apart, so a name resolving to several addresses may take it once per address. The name resolution and the connect of a Unix-domain socket are not bounded, std offering no timeout for either: only the system resolver's own timeouts end a resolution.
 
 #### Scenario: A server that never answers the ClientHello
 - GIVEN a host with a connect timeout of 100 ms
@@ -78,11 +101,11 @@ Under the `net` and `std` features, `NetHostStd` SHALL answer the io-free networ
 
 ### Requirement: Read deadline
 
-`NetHostStd` SHALL hold a read timeout for all its profiles, `None` by default, set by `set_read_timeout`. A read asking no timeout, through `read` or `answer`, SHALL take it: each socket read SHALL wait that long at most, then answer `NetError::TimedOut`. A read asking a timeout SHALL keep its own, a zero one still reading without blocking. A zero read timeout SHALL stand for the shortest a socket takes. Without it, a read asking none SHALL wait as long as the peer takes.
+`NetHostStd` SHALL hold a read timeout for all its profiles, `NetView::read_timeout`, `None` by default. A read asking no timeout, through `read` or the module's `serve`, SHALL take it: each socket read SHALL wait that long at most, then answer `NetError::TimedOut`. A read asking a timeout SHALL keep its own, a zero one still reading without blocking. A zero read timeout SHALL stand for the shortest a socket takes. Without it, a read asking none SHALL wait as long as the peer takes.
 
 #### Scenario: A silent server
 - GIVEN a host with a read timeout of 100 ms and a stream whose peer sends nothing
-- WHEN a coroutine reads it with no timeout, through `answer`
+- WHEN a coroutine reads it with no timeout, through the catalogue
 - THEN the read answers `TimedOut` within seconds
 
 #### Scenario: A zero-timeout read
@@ -145,7 +168,7 @@ A native-tls write SHALL NOT be run again on a socket not ready: native-tls docu
 
 ### Requirement: TLS accepted as the server
 
-`NetHostStd::set_tls_accept` SHALL give the host the certificate chain and key it presents when it accepts TLS (`TlsAccept`, see tls), `None` by default. `NetHostStd::tls_accept` SHALL run the server side of the handshake over a plain TCP stream with the provider `TlsAccept` picks, accepting the ALPN list its request names, under the connect timeout, and keep the stream's handle. Without a certificate it SHALL fail with `NetError::Failed` over an `io::Error` of kind `Unsupported`, the stream left plain; a stream that is not plain TCP SHALL be refused as `tls_upgrade` refuses it.
+The view's `NetView::tls_accept` SHALL give the host the certificate chain and key it presents when it accepts TLS (`TlsAccept`, see tls), `None` by default. `NetHostStd::tls_accept` SHALL run the server side of the handshake over a plain TCP stream with the provider `TlsAccept` picks, accepting the ALPN list its request names, under the connect timeout, and keep the stream's handle. Without a certificate it SHALL fail with `NetError::Failed` over an `io::Error` of kind `Unsupported`, the stream left plain; a stream that is not plain TCP SHALL be refused as `tls_upgrade` refuses it.
 
 #### Scenario: STARTTLS on a server
 - GIVEN a host holding a certificate for `localhost` and a stream it attached from a listener
@@ -177,7 +200,7 @@ A native-tls write SHALL NOT be run again on a socket not ready: native-tls docu
 
 ### Requirement: No wait
 
-`NetHostStd::answer_datagram` SHALL refuse `NetWait` with `NetError::Failed` over an `io::Error` of kind `Unsupported`: a wait watches several handles against a deadline on the host's clock and wakes on a notification of the application, which std's blocking sockets cannot do without a poller.
+The datagram `Serve` of `NetHostStd` SHALL refuse `NetWait` with `NetError::Failed` over an `io::Error` of kind `Unsupported`: a wait watches several handles against a deadline on the host's clock and wakes on a notification of the application, which std's blocking sockets cannot do without a poller.
 
 #### Scenario: A coroutine waiting for a reply
 - GIVEN a coroutine that bound a socket and sent a datagram, both answered

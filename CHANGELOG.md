@@ -11,7 +11,13 @@ First release under the name io-free-hosts. Up to 0.4.1 this crate was [pimalaya
 
 ### Added
 
-- Added the `std` runtime feature. A host exists where a capability feature (`net`, `fs`, `process`, `time`) meets a runtime, under the runtime's submodule; `random` needs no runtime. The default is `std` and `rustls-ring`.
+- Added the `std` runtime feature. A module exists where a capability feature (`net`, `env`, `fs`, `process`, `time`) meets a runtime, under the runtime's submodule; `random` needs no runtime. The default is `std`, `env` and `rustls-ring`.
+- Added the catalogue modules of io-free's `app!`: each host implements io-free's `Module` and `Serve` for what it serves, and its Rust module exports `Module<'a>` and `Slot` (`net::std`, `env::std`, `fs::std`, `process::std`, `time::std`, `random`, `notify::dbus`, `notify::zbus`).
+- Added `net::view::NetView`, the network settings a net module is built from: profiles keyed by `NetProfile` with their TLS and proxy, the connect, read and write timeouts, and the server certificate.
+- Added `net::connect::net_connect`, the coroutine the net module answers `NetConnect` with: direct, through a SOCKS5 proxy (io-socks) then TLS to the target, or through the environment's proxy read with `EnvGet` (`no_proxy`, `NO_PROXY`, `all_proxy`, `ALL_PROXY`).
+- Added `net::proxy`: `NetProxy` (`None`, `Socks5`, `Http`, `System` by default) with its URL parsing, credentials as `SecretString`, `net_proxy_bypass` and `NetProxyError`. HTTP `CONNECT` is not supported yet: a connection through `NetProxy::Http` fails.
+- Added the `env` feature and `env::std::EnvHostStd`, reading the process's environment.
+- Added the `notify-dbus` (libdbus, built from source with `vendored`) and `notify-zbus` (blocking and asynchronous) features and their notify modules, answering `NotifySendError::Unavailable` when no notification service answers.
 
 ### Changed
 
@@ -19,12 +25,16 @@ First release under the name io-free-hosts. Up to 0.4.1 this crate was [pimalaya
 - Moved the hosts into their runtime submodule with a runtime suffix: `net::std::NetHostStd`, `fs::std::FsHostStd`, `process::std::ProcessHostStd`, `time::std::TimeHostStd`. `random::RandomHost` keeps its name.
 - Renamed `NetHost::adopt` to `NetHostStd::attach`.
 - Moved `TlsError` to `tls::error`.
-- **BREAKING**: `NetHostStd::new(tls)` and `NetHostStd::set_profile(profile, tls)` take no proxy: `NetConnect` always connects directly.
+- **BREAKING**: `NetHostStd<'a>` is built from a `NetView` only (`NetHostStd::new(&view)`); the host still knows no proxy, the net module's front deciding the route.
+- **BREAKING**: `NetHostStd::tls_upgrade` verifies the name its request asks, whatever the stream connected to, so a tunnel verifies its target; a stream naming no host is still refused.
+- Rustls configurations are kept for the host's life.
 
 ### Removed
 
-- **BREAKING**: Removed the `proxy` module (`Proxy`, `ProxyAuth`, `ProxyError`, the URL and environment parsing) and the io-proxy dependency. A host knows no proxy: an application tunnels through one by composing io-proxy's handshakes in its own connect coroutine (`NetConnect` to the proxy, the handshake, then `NetTlsUpgrade`).
+- **BREAKING**: Removed the `proxy` module of pimalaya-stream (`Proxy`, `ProxyAuth`, `ProxyError`) and the io-proxy dependency: the proxy decision is the net module's coroutine, `https_proxy` is no longer read, and the url crate is no longer needed.
+- **BREAKING**: Removed `NetHostStd`'s `Default`, `set_profile`, `set_connect_timeout`, `set_write_timeout`, `set_read_timeout` and `set_tls_accept`: their settings come from the view.
+- **BREAKING**: Removed `NetHostStd::answer`, `answer_tls_accept` and `answer_datagram`, `FsHostStd::answer`, `TimeHostStd::answer_now` and `answer_sleep`, and `RandomHost::answer_bytes`: each host implements io-free's `Serve`.
 - Removed the blocking transport `stream::Stream`, its options and the `retry` module: they stay in pimalaya-stream 0.4.x.
-- Removed the per-request public methods of the filesystem host (`file_read`, `dir_create`, ...) and `RandomHost::bytes`: requests go through `FsHostStd::answer` and `RandomHost::answer_bytes`.
+- Removed the per-request public methods of the filesystem host (`file_read`, `dir_create`, ...) and `RandomHost::bytes`: requests go through `Serve`.
 - Removed `Rustls::alpn`: each handshake offers the ALPN list its request names.
 - Removed `TlsError::ServerName` and `TlsError::HandshakeWouldBlock`, built by `Stream` only.

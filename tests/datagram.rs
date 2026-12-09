@@ -2,7 +2,7 @@
 //!
 //! `NetHostStd` datagram sockets over loopback UDP: a bind on port 0, a
 //! datagram sent whole to a std peer, a socket closed, and the wait a
-//! coroutine asks refused through `answer_datagram`.
+//! coroutine asks refused through its `Serve` of the datagram group.
 
 #![cfg(all(feature = "net", feature = "std"))]
 
@@ -14,13 +14,14 @@ use std::{
 };
 
 use io_free::{
+    app::Serve,
     buffer::ReadBuffers,
     io::Io,
-    net::{Handle, NetError, wait::NetWaitFor},
+    net::{Handle, NetError, datagram::Datagram, wait::NetWaitFor},
     pump::{Pump, PumpState},
     vocab,
 };
-use io_free_hosts::net::std::NetHostStd;
+use io_free_hosts::net::{std::NetHostStd, view::NetView};
 
 vocab! {
     App, AppYield, AppOutput {
@@ -38,7 +39,8 @@ fn peer() -> UdpSocket {
 #[test]
 fn a_datagram_reaches_its_peer_whole() {
     let peer = peer();
-    let mut host = NetHostStd::default();
+    let view = NetView::default();
+    let mut host = NetHostStd::new(&view);
 
     let local: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let bound = host.bind(local).unwrap();
@@ -60,7 +62,8 @@ fn a_datagram_reaches_its_peer_whole() {
 #[test]
 fn a_closed_socket_sends_nothing() {
     let peer = peer();
-    let mut host = NetHostStd::default();
+    let view = NetView::default();
+    let mut host = NetHostStd::new(&view);
 
     let bound = host.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     host.close(bound.handle).unwrap();
@@ -72,7 +75,8 @@ fn a_closed_socket_sends_nothing() {
 
 #[test]
 fn datagram_sockets_and_streams_share_no_handle() {
-    let mut host = NetHostStd::default();
+    let view = NetView::default();
+    let mut host = NetHostStd::new(&view);
 
     let first = host.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let next = host.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -92,7 +96,8 @@ async fn bind_send_wait(io: Io<App>, peer: SocketAddr) -> Result<(), NetError> {
 #[test]
 fn a_wait_is_refused_after_the_requests_answered() {
     let peer = peer();
-    let mut host = NetHostStd::default();
+    let view = NetView::default();
+    let mut host = NetHostStd::new(&view);
     let mut buffers = ReadBuffers::new(64, 1024);
 
     let coroutine = pin!(bind_send_wait(Io::new(), peer.local_addr().unwrap()));
@@ -103,7 +108,7 @@ fn a_wait_is_refused_after_the_requests_answered() {
             PumpState::Yielded {
                 request: AppYield::Datagram(ask),
                 answer,
-            } => host.answer_datagram(ask, answer),
+            } => <NetHostStd as Serve<Datagram, App>>::serve(&mut host, ask, answer),
             PumpState::Complete(output) => break output,
         }
     };

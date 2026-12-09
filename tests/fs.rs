@@ -1,15 +1,16 @@
 //! # Filesystem
 //!
 //! `FsHostStd` against a temporary directory, every request going through
-//! `FsHostStd::answer`: the requests of io-free's filesystem group, their
-//! failures, the files the host holds open, and a whole coroutine.
+//! the fs module of a catalogue: the requests of io-free's filesystem
+//! group, their failures, the files the host holds open, and a whole
+//! coroutine.
 
 #![cfg(all(feature = "fs", feature = "std"))]
 
-use std::{error::Error, fs, fs::File, io, path::Path, pin::pin};
+use std::{error::Error, fs, fs::File, io, path::Path};
 
 use io_free::{
-    buffer::ReadBuffer,
+    app,
     fs::{
         FsError,
         dir::{FsDirEntry, FsDirRemoveParams},
@@ -20,51 +21,36 @@ use io_free::{
         path::{FsKind, FsMeta},
     },
     io::Io,
-    pump::{Pump, PumpState},
-    vocab,
+    run::Run,
 };
-use io_free_hosts::fs::std::FsHostStd;
 use tempfile::tempdir;
 
-const IO: Io<App> = Io::new();
+const IO: Io<AppVocab> = Io::new();
 
-vocab! {
-    App, AppYield, AppOutput {
-        Fs(group io_free::fs_group),
-    }
+app! {
+    fs: io_free_hosts::fs::std;
 }
 
-/// A host answering each request through [`FsHostStd::answer`], one
-/// coroutine of one request per call.
-struct Host(FsHostStd);
+/// A catalogue answering each request through its fs module, one coroutine
+/// of one request per call.
+struct Host(App<'static>);
 
 impl Host {
     fn new() -> Self {
-        Self(FsHostStd::new())
+        Self(App::new(&()))
     }
 
     fn hold(&mut self, path: &str) -> Result<&File, FsError> {
-        self.0.hold(path)
+        self.0.modules.fs.hold(path)
     }
 
     fn release(&mut self, path: &str) -> bool {
-        self.0.release(path)
+        self.0.modules.fs.release(path)
     }
 
-    /// Runs `request` to its end, answering it with the host.
+    /// Runs `request` to its end on the catalogue.
     fn ask<T>(&mut self, request: impl Future<Output = T>) -> T {
-        let request = pin!(request);
-        let mut pump = Pump::<App, _, _>::new(request, ReadBuffer::new(4, 64));
-
-        loop {
-            match pump.resume() {
-                PumpState::Yielded {
-                    request: AppYield::Fs(ask),
-                    answer,
-                } => self.0.answer(ask, answer),
-                PumpState::Complete(output) => break output,
-            }
-        }
+        self.0.run(|_| request)
     }
 
     fn file_read(&mut self, path: &str) -> Result<Vec<u8>, FsError> {
@@ -808,7 +794,10 @@ fn a_lossy_name_may_name_another_file() {
     assert_eq!(read.unwrap(), b"other");
 }
 
-async fn session(io: Io<App>, dir: String) -> Result<(Vec<u8>, u64, Vec<FsDirEntry>), FsError> {
+async fn session(
+    io: Io<AppVocab>,
+    dir: String,
+) -> Result<(Vec<u8>, u64, Vec<FsDirEntry>), FsError> {
     let path = format!("{dir}/box/file");
 
     io.dir_create(format!("{dir}/box")).await?;

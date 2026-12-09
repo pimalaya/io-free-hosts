@@ -2,17 +2,26 @@
 //!
 //! A plain stream secured in place under its handle, as a protocol
 //! coroutine asks once the server accepted its upgrade command (SMTP's
-//! here).
+//! here), run on an `app!` catalogue.
 //!
 //! Run with: `HOST=smtp.example.org PORT=587 cargo run --example starttls`
 
 use std::{env, error::Error};
 
-use io_free::net::{
-    Handle,
-    connect::{NetEndpoint, NetProfile},
+use io_free::{
+    io::Io,
+    net::{
+        Handle, NetError, NetIo,
+        connect::{NetEndpoint, NetProfile},
+    },
+    run::Run,
 };
-use io_free_hosts::net::std::NetHostStd;
+use io_free_hosts::net::view::NetView;
+
+io_free::app! {
+    net: io_free_hosts::net::std;
+    env: io_free_hosts::env::std;
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
@@ -20,33 +29,63 @@ fn main() -> Result<(), Box<dyn Error>> {
     let host = env::var("HOST")?;
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "587".into()).parse()?;
 
-    let mut net = NetHostStd::default();
+    let view = NetView::default();
+    let mut app = App::new(&view);
+
+    for reply in app.run(|io| starttls(io, host, port))? {
+        print!("{reply}");
+    }
+
+    Ok(())
+}
+
+/// Greets the server, upgrades to TLS, greets it again and quits; gives
+/// each reply.
+async fn starttls<V: NetIo>(io: Io<V>, host: String, port: u16) -> Result<Vec<String>, NetError> {
     let endpoint = NetEndpoint::Tcp {
         host: host.clone(),
         port,
     };
-    let stream = net.connect(endpoint, NetProfile::default())?;
 
-    print_reply(&mut net, stream)?;
-    net.write(stream, format!("EHLO {host}\r\n").as_bytes())?;
-    print_reply(&mut net, stream)?;
-    net.write(stream, b"STARTTLS\r\n")?;
-    print_reply(&mut net, stream)?;
+    let stream = io.connect(endpoint, NetProfile::default()).await?;
+    let ehlo = format!("EHLO {host}\r\n");
+    let mut replies = vec![reply(io, stream).await?];
 
-    net.tls_upgrade(stream, &host, Vec::new())?;
+    io.write(stream, &[ehlo.as_bytes()]).await?;
+    replies.push(reply(io, stream).await?);
+    io.write(stream, &[b"STARTTLS\r\n"]).await?;
+    replies.push(reply(io, stream).await?);
 
-    net.write(stream, format!("EHLO {host}\r\n").as_bytes())?;
-    print_reply(&mut net, stream)?;
-    net.write(stream, b"QUIT\r\n")?;
+    io.tls_upgrade(stream, host, Vec::new()).await?;
 
-    net.close(stream)?;
-    Ok(())
+    io.write(stream, &[ehlo.as_bytes()]).await?;
+    replies.push(reply(io, stream).await?);
+    io.write(stream, &[b"QUIT\r\n"]).await?;
+    io.close(stream).await?;
+
+    Ok(replies)
 }
 
-/// Prints what one read of `stream` gives.
-fn print_reply(net: &mut NetHostStd, stream: Handle) -> Result<(), Box<dyn Error>> {
-    let mut buf = [0u8; 4096];
-    let n = net.read(stream, &mut buf, None)?;
-    print!("{}", String::from_utf8_lossy(&buf[..n]));
-    Ok(())
+/// Reads one SMTP reply of `stream`, its lines up to the one whose code is
+/// followed by a space.
+async fn reply<V: NetIo>(io: Io<V>, stream: Handle) -> Result<String, NetError> {
+    io.read_until(stream, |mut view| {
+        let data = view.data();
+        let mut start = 0;
+
+        while let Some(end) = data[start..].iter().position(|byte| *byte == b'\n') {
+            let end = start + end + 1;
+
+            if data.get(start + 3) == Some(&b' ') {
+                let reply = String::from_utf8_lossy(&data[..end]).into_owned();
+                view.consume(end);
+                return Some(reply);
+            }
+
+            start = end;
+        }
+
+        None
+    })
+    .await
 }

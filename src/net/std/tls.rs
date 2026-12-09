@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use std::{io, mem, time::Duration};
 
 use io_free::{
+    app::Serve,
     buffer::HostBuffers,
     net::{
         Handle, NetError,
@@ -28,24 +29,13 @@ use crate::{
     tls::TlsAccept,
 };
 
-impl NetHostStd {
-    /// Sets the certificate presented by [`Self::tls_accept`].
-    ///
-    /// `None`, the default, refuses every accept. Under rustls the files
-    /// are read once per ALPN list, again only after this.
-    pub fn set_tls_accept(&mut self, accept: Option<TlsAccept>) {
-        self.accept = accept.map(|tls| NetAccept {
-            tls,
-            #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-            rustls: BTreeMap::new(),
-        });
-    }
-
+impl NetHostStd<'_> {
     /// Secures a plain TCP stream in place as the client, with the TLS of
-    /// its profile.
+    /// its profile, verifying the certificate against `host`.
     ///
-    /// Only the host the stream connected to may be verified. The connect
-    /// timeout bounds the handshake.
+    /// `host` is the name asked, whatever the stream connected to: through
+    /// a proxy, the target's. A stream attached names no host and is
+    /// refused. The connect timeout bounds the handshake.
     pub fn tls_upgrade(
         &mut self,
         handle: Handle,
@@ -53,15 +43,12 @@ impl NetHostStd {
         alpn: Vec<String>,
     ) -> Result<(), NetError> {
         let i = self.index(handle)?;
-        let timeout = self.connect_timeout.map(socket_timeout);
+        let timeout = self.view.connect_timeout.map(socket_timeout);
         let stream = &mut self.streams[i];
         let settings = settings(&mut self.profiles, stream.profile)?;
 
-        if stream.host != host {
-            let err = format!(
-                "TLS upgrade names {host}, stream connected to {}",
-                stream.host
-            );
+        if stream.host.is_empty() {
+            let err = "TLS upgrade of a stream naming no host";
             let err = io::Error::new(io::ErrorKind::InvalidInput, err);
             return Err(NetError::failed(err));
         }
@@ -82,13 +69,13 @@ impl NetHostStd {
     }
 
     /// Secures a plain TCP stream in place as the server, presenting the
-    /// certificate of [`Self::set_tls_accept`] and accepting `alpn`.
+    /// view's certificate (`NetView::tls_accept`) and accepting `alpn`.
     ///
     /// Without a certificate it fails as [`io::ErrorKind::Unsupported`].
     /// The connect timeout bounds the handshake.
     pub fn tls_accept(&mut self, handle: Handle, alpn: Vec<String>) -> Result<(), NetError> {
         let i = self.index(handle)?;
-        let timeout = self.connect_timeout.map(socket_timeout);
+        let timeout = self.view.connect_timeout.map(socket_timeout);
 
         let Some(accept) = &mut self.accept else {
             let err = "No server certificate to accept TLS with";
@@ -111,17 +98,12 @@ impl NetHostStd {
             }
         }
     }
+}
 
-    /// Answers a [`NetTlsAccept`] with [`Self::tls_accept`].
-    ///
-    /// For a vocabulary entry `TlsAccept(NetTlsAccept)`, its arm is
-    /// `Yield::TlsAccept(params) => host.answer_tls_accept(params, answer)`.
-    pub fn answer_tls_accept<V: Yields<NetTlsAccept>, B: HostBuffers>(
-        &mut self,
-        params: NetTlsAcceptParams,
-        answer: Answer<'_, V, B>,
-    ) {
-        match self.tls_accept(params.handle, params.alpn) {
+/// Serves [`NetTlsAccept`] with [`NetHostStd::tls_accept`].
+impl<V: Yields<NetTlsAccept>> Serve<NetTlsAccept, V> for NetHostStd<'_> {
+    fn serve<B: HostBuffers>(&mut self, ask: NetTlsAcceptParams, answer: Answer<'_, V, B>) {
+        match self.tls_accept(ask.handle, ask.alpn) {
             Ok(()) => answer.reply(V::reply(Ok(()))),
             Err(err) => answer.fail::<NetTlsAccept>(err),
         }
@@ -129,7 +111,7 @@ impl NetHostStd {
 }
 
 #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-impl NetSettings {
+impl NetSettings<'_> {
     /// The rustls configuration offering `alpn`, built once then shared.
     pub(super) fn rustls_config(
         &mut self,
@@ -139,7 +121,7 @@ impl NetSettings {
             return Ok(config.clone());
         }
 
-        let config = crate::tls::rustls::client_config(&self.tls, &alpn);
+        let config = crate::tls::rustls::client_config(self.tls, &alpn);
         let config = Arc::new(config.map_err(NetError::failed)?);
         self.rustls.insert(alpn, config.clone());
 
@@ -150,7 +132,7 @@ impl NetSettings {
 /// The certificate presented when accepting TLS, with the rustls
 /// configurations built for it, one per ALPN list.
 #[derive(Debug)]
-pub(super) struct NetAccept {
+pub(super) struct NetAccept<'a> {
     #[cfg_attr(
         not(any(
             feature = "rustls-aws",
@@ -159,20 +141,20 @@ pub(super) struct NetAccept {
         )),
         expect(dead_code)
     )]
-    tls: TlsAccept,
+    pub(super) tls: &'a TlsAccept,
     #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-    rustls: BTreeMap<Vec<String>, Arc<rustls::ServerConfig>>,
+    pub(super) rustls: BTreeMap<Vec<String>, Arc<rustls::ServerConfig>>,
 }
 
 #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-impl NetAccept {
+impl NetAccept<'_> {
     /// The rustls configuration accepting `alpn`, built once then shared.
     fn rustls_config(&mut self, alpn: &[String]) -> Result<Arc<rustls::ServerConfig>, NetError> {
         if let Some(config) = self.rustls.get(alpn) {
             return Ok(config.clone());
         }
 
-        let config = crate::tls::rustls::server_config(&self.tls, alpn);
+        let config = crate::tls::rustls::server_config(self.tls, alpn);
         let config = Arc::new(config.map_err(NetError::failed)?);
         self.rustls.insert(alpn.to_vec(), config.clone());
 
@@ -190,7 +172,7 @@ impl NetAccept {
     feature = "native-tls"
 ))]
 pub(super) fn secure(
-    settings: &mut NetSettings,
+    settings: &mut NetSettings<'_>,
     socket: NetSocket,
     host: &str,
     alpn: Vec<String>,
@@ -220,7 +202,7 @@ pub(super) fn secure(
         #[cfg(feature = "native-tls")]
         TlsProvider::NativeTls => {
             let alpn: Vec<&str> = alpn.iter().map(String::as_str).collect();
-            let connector = tls::native_tls::connector_builder(&settings.tls)
+            let connector = tls::native_tls::connector_builder(settings.tls)
                 .map_err(NetError::failed)?
                 .request_alpns(&alpn)
                 .build()
@@ -242,7 +224,7 @@ pub(super) fn secure(
 #[cfg(not(feature = "rustls-ring"))]
 #[cfg(not(feature = "native-tls"))]
 pub(super) fn secure(
-    _: &mut NetSettings,
+    _: &mut NetSettings<'_>,
     _: NetSocket,
     _: &str,
     _: Vec<String>,
@@ -259,7 +241,7 @@ pub(super) fn secure(
     feature = "native-tls"
 ))]
 fn accept_tls(
-    accept: &mut NetAccept,
+    accept: &mut NetAccept<'_>,
     socket: NetSocket,
     alpn: Vec<String>,
     timeout: Option<Duration>,
@@ -286,7 +268,7 @@ fn accept_tls(
 
         #[cfg(feature = "native-tls")]
         TlsProvider::NativeTls => {
-            let acceptor = tls::native_tls::acceptor(&accept.tls, &alpn);
+            let acceptor = tls::native_tls::acceptor(accept.tls, &alpn);
             let acceptor = acceptor.map_err(NetError::failed)?;
             let session = acceptor.accept(socket);
             let session = session.map_err(|err| native_tls_failed(err, timeout))?;
@@ -305,7 +287,7 @@ fn accept_tls(
 #[cfg(not(feature = "rustls-ring"))]
 #[cfg(not(feature = "native-tls"))]
 fn accept_tls(
-    _: &mut NetAccept,
+    _: &mut NetAccept<'_>,
     _: NetSocket,
     _: Vec<String>,
     _: Option<Duration>,
@@ -411,18 +393,18 @@ mod tests {
 
     use io_free::net::connect::NetProfile;
 
-    use crate::{
-        net::std::{NetHostStd, settings},
-        tls::Tls,
+    use crate::net::{
+        std::{NetHostStd, settings},
+        view::NetView,
     };
 
     /// Two handshakes of one profile offering the same ALPN list share one
-    /// rustls configuration; another list or the profile set again takes
-    /// its own.
+    /// rustls configuration; another list or another host takes its own.
     #[test]
     fn the_handshakes_of_a_profile_share_one_rustls_configuration() {
         let profile = NetProfile::default();
-        let mut host = NetHostStd::new(Tls::default());
+        let view = NetView::default();
+        let mut host = NetHostStd::new(&view);
 
         let settings_of = |host: &mut NetHostStd, alpn: &str| {
             let settings = settings(&mut host.profiles, profile).unwrap();
@@ -436,7 +418,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &other));
         assert_eq!(other.alpn_protocols, [b"smtp".to_vec()]);
 
-        host.set_profile(profile, Tls::default());
+        let mut host = NetHostStd::new(&view);
         let reset = settings_of(&mut host, "imap");
         assert!(!Arc::ptr_eq(&first, &reset));
     }

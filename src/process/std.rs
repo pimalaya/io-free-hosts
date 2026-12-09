@@ -1,15 +1,21 @@
 //! # Process std
 //!
-//! [`ProcessHostStd`], the blocking host of io-free's [`ProcessExec`].
-//!
-//! [`ProcessExec`]: io_free::process::ProcessExec
+//! [`ProcessHostStd`], the blocking process module of an application's
+//! catalogue, running the programs io-free's [`ProcessExec`] asks for.
 
 use std::{
     io::{IsTerminal, Write, stdin},
     process::{Command, Stdio},
 };
 
-use io_free::process::{ProcessCommand, ProcessOutput};
+use io_free::{
+    app::{self, Serve},
+    buffer::HostBuffers,
+    process::{ProcessCommand, ProcessExec, ProcessOutput},
+    pump::Answer,
+    slot,
+    vocab::Yields,
+};
 use log::{debug, trace};
 
 /// Runs the programs an application's coroutines ask for.
@@ -65,6 +71,29 @@ impl ProcessHostStd {
         }
     }
 }
+
+/// Built from nothing, lending no terminal.
+impl app::Module<'_> for ProcessHostStd {
+    type Vocab = ProcessExec;
+    type View = ();
+
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+}
+
+/// Serves [`ProcessExec`] with [`ProcessHostStd::exec`].
+impl<V: Yields<ProcessExec>> Serve<ProcessExec, V> for ProcessHostStd {
+    fn serve<B: HostBuffers>(&mut self, command: ProcessCommand, answer: Answer<'_, V, B>) {
+        answer.reply(V::reply(self.exec(command)));
+    }
+}
+
+/// The module `app!` reads.
+pub type Module<'a> = ProcessHostStd;
+
+/// Its slot.
+pub type Slot = slot::Process;
 
 /// The output of a program that could not run, saying why.
 fn failed(reason: &str) -> ProcessOutput {

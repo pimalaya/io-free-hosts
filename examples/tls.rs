@@ -1,14 +1,26 @@
 //! # Implicit TLS
 //!
-//! A TLS stream opened and used through `NetHostStd` directly, the way a
-//! host answers a coroutine's requests.
+//! A coroutine opening a TLS stream on an `app!` catalogue: the net module
+//! decides the route (through `ALL_PROXY` when set), the host performs it.
 //!
 //! Run with: `HOST=imap.example.org PORT=993 cargo run --example tls`
 
 use std::{env, error::Error};
 
-use io_free::net::connect::{NetEndpoint, NetProfile};
-use io_free_hosts::net::std::NetHostStd;
+use io_free::{
+    io::Io,
+    net::{
+        Handle, NetError, NetIo,
+        connect::{NetEndpoint, NetProfile},
+    },
+    run::Run,
+};
+use io_free_hosts::net::view::NetView;
+
+io_free::app! {
+    net: io_free_hosts::net::std;
+    env: io_free_hosts::env::std;
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
@@ -16,23 +28,42 @@ fn main() -> Result<(), Box<dyn Error>> {
     let host = env::var("HOST")?;
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "993".into()).parse()?;
 
-    let mut net = NetHostStd::default();
+    let view = NetView::default();
+    let mut app = App::new(&view);
+    let (greeting, bye) = app.run(|io| logout(io, host, port))?;
+
+    print!("{greeting}{bye}");
+    Ok(())
+}
+
+/// Reads the IMAP greeting, logs out, and reads the server's reply.
+async fn logout<V: NetIo>(
+    io: Io<V>,
+    host: String,
+    port: u16,
+) -> Result<(String, String), NetError> {
     let endpoint = NetEndpoint::Tls {
         host,
         port,
         alpn: vec!["imap".into()],
     };
-    let stream = net.connect(endpoint, NetProfile::default())?;
-    let mut buf = [0u8; 4096];
 
-    let n = net.read(stream, &mut buf, None)?;
-    print!("{}", String::from_utf8_lossy(&buf[..n]));
+    let stream = io.connect(endpoint, NetProfile::default()).await?;
+    let greeting = line(io, stream).await?;
+    io.write(stream, &[b"a LOGOUT\r\n"]).await?;
+    let bye = line(io, stream).await?;
+    io.close(stream).await?;
 
-    net.write(stream, b"a LOGOUT\r\n")?;
+    Ok((greeting, bye))
+}
 
-    let n = net.read(stream, &mut buf, None)?;
-    print!("{}", String::from_utf8_lossy(&buf[..n]));
-
-    net.close(stream)?;
-    Ok(())
+/// Reads one line of `stream`, its CRLF kept.
+async fn line<V: NetIo>(io: Io<V>, stream: Handle) -> Result<String, NetError> {
+    io.read_until(stream, |mut view| {
+        let end = view.data().iter().position(|byte| *byte == b'\n')? + 1;
+        let line = String::from_utf8_lossy(&view.data()[..end]).into_owned();
+        view.consume(end);
+        Some(line)
+    })
+    .await
 }

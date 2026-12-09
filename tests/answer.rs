@@ -1,36 +1,33 @@
 //! # Answer
 //!
-//! One answer per request of io-free's network group: a coroutine over a
-//! vocabulary embedding the group connects, writes, reads its echo and
-//! closes, every request answered by `NetHostStd::answer`.
+//! One answer per request of io-free's network group, through the net
+//! module of a catalogue: a coroutine connects, writes, reads its echo and
+//! closes, and a read asking no timeout takes the view's read deadline.
 
-#![cfg(all(feature = "net", feature = "std"))]
+#![cfg(all(feature = "net", feature = "env", feature = "std"))]
 
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    pin::pin,
     sync::mpsc,
     thread,
     time::Duration,
 };
 
 use io_free::{
-    buffer::ReadBuffers,
+    app,
     io::Io,
     net::{
         Handle, NetError,
         connect::{NetEndpoint, NetProfile},
     },
-    pump::{Pump, PumpState},
-    vocab,
+    run::Run,
 };
-use io_free_hosts::{net::std::NetHostStd, tls::Tls};
+use io_free_hosts::net::view::NetView;
 
-vocab! {
-    App, AppYield, AppOutput {
-        Net(group io_free::net_group),
-    }
+app! {
+    net: io_free_hosts::net::std;
+    env: io_free_hosts::env::std;
 }
 
 /// Echoes one line on the loopback, then waits for the client to close.
@@ -53,7 +50,7 @@ fn serve() -> u16 {
     port
 }
 
-async fn echo(io: Io<App>, port: u16) -> Result<(Handle, Vec<u8>), NetError> {
+async fn echo(io: Io<AppVocab>, port: u16) -> Result<(Handle, Vec<u8>), NetError> {
     let endpoint = NetEndpoint::Tcp {
         host: String::from("127.0.0.1"),
         port,
@@ -79,31 +76,17 @@ async fn echo(io: Io<App>, port: u16) -> Result<(Handle, Vec<u8>), NetError> {
 #[test]
 fn every_request_of_the_group_is_answered() {
     let port = serve();
-    let mut host = NetHostStd::new(Tls::default());
-    let mut buffers = ReadBuffers::new(64, 1024);
+    let view = NetView::default();
+    let mut app = App::new(&view);
 
-    let coroutine = pin!(echo(Io::new(), port));
-    let mut pump = Pump::<App, _, _>::new(coroutine, &mut buffers);
+    let (handle, line) = app.run(|io| echo(io, port)).unwrap();
 
-    let output = loop {
-        match pump.resume() {
-            PumpState::Yielded {
-                request: ask,
-                answer,
-            } => match ask {
-                AppYield::Net(ask) => host.answer(ask, answer),
-            },
-            PumpState::Complete(output) => break output,
-        }
-    };
-
-    let (handle, line) = output.unwrap();
     assert_eq!(line, b"hello\n");
-    assert!(host.close(handle).is_err());
+    assert!(app.modules.net.close(handle).is_err());
 }
 
 /// Reads one byte of `handle`, asking no timeout.
-async fn read_one(io: Io<App>, port: u16) -> Result<u8, NetError> {
+async fn read_one(io: Io<AppVocab>, port: u16) -> Result<u8, NetError> {
     let endpoint = NetEndpoint::Tcp {
         host: String::from("127.0.0.1"),
         port,
@@ -126,23 +109,12 @@ fn a_read_asking_none_is_answered_under_the_read_deadline() {
     let (done, wait) = mpsc::channel();
 
     thread::spawn(move || {
-        let mut host = NetHostStd::new(Tls::default());
-        host.set_read_timeout(Some(Duration::from_millis(100)));
-        let mut buffers = ReadBuffers::new(64, 1024);
-
-        let coroutine = pin!(read_one(Io::new(), port));
-        let mut pump = Pump::<App, _, _>::new(coroutine, &mut buffers);
-
-        let output = loop {
-            match pump.resume() {
-                PumpState::Yielded {
-                    request: AppYield::Net(ask),
-                    answer,
-                } => host.answer(ask, answer),
-                PumpState::Complete(output) => break output,
-            }
+        let view = NetView {
+            read_timeout: Some(Duration::from_millis(100)),
+            ..NetView::default()
         };
 
+        let output = App::new(&view).run(|io| read_one(io, port));
         let _ = done.send(output);
     });
 

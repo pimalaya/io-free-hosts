@@ -1,13 +1,16 @@
 //! # Random
 //!
-//! [`RandomHost`], the host of io-free's [`RandomBytes`], drawing from the
-//! operating system's secure source. It needs no runtime.
+//! [`RandomHost`], the random module of an application's catalogue,
+//! answering io-free's [`RandomBytes`] from the operating system's secure
+//! source. It needs no runtime.
 
 use getrandom::fill;
 use io_free::{
+    app::{self, Serve},
     buffer::HostBuffers,
     pump::Answer,
     random::{RandomBytes, RandomError},
+    slot,
     vocab::Yields,
 };
 use log::trace;
@@ -17,19 +20,6 @@ use log::trace;
 pub struct RandomHost;
 
 impl RandomHost {
-    /// Answers a [`RandomBytes`] of `len` bytes, a failing source being
-    /// [`RandomError::Failed`]: no weaker source is tried.
-    ///
-    /// For a vocabulary entry `Random(RandomBytes)`, its arm is
-    /// `Yield::Random(len) => host.answer_bytes(len, answer)`.
-    pub fn answer_bytes<V: Yields<RandomBytes>, B: HostBuffers>(
-        &self,
-        len: usize,
-        answer: Answer<'_, V, B>,
-    ) {
-        answer.reply(V::reply(self.bytes(len)));
-    }
-
     /// Draws exactly `len` bytes.
     fn bytes(&self, len: usize) -> Result<Vec<u8>, RandomError> {
         trace!("draw {len} random bytes");
@@ -40,3 +30,27 @@ impl RandomHost {
         Ok(bytes)
     }
 }
+
+/// Built from nothing.
+impl app::Module<'_> for RandomHost {
+    type Vocab = RandomBytes;
+    type View = ();
+
+    fn new((): ()) -> Self {
+        Self
+    }
+}
+
+/// Serves [`RandomBytes`], a failing source being [`RandomError::Failed`]:
+/// no weaker source is tried.
+impl<V: Yields<RandomBytes>> Serve<RandomBytes, V> for RandomHost {
+    fn serve<B: HostBuffers>(&mut self, len: usize, answer: Answer<'_, V, B>) {
+        answer.reply(V::reply(self.bytes(len)));
+    }
+}
+
+/// The module `app!` reads.
+pub type Module<'a> = RandomHost;
+
+/// Its slot.
+pub type Slot = slot::Random;

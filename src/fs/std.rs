@@ -1,6 +1,7 @@
 //! # Filesystem std
 //!
-//! [`FsHostStd`], the blocking host of io-free's filesystem requests.
+//! [`FsHostStd`], the blocking fs module of an application's catalogue,
+//! answering io-free's filesystem requests.
 //!
 //! Each request opens what it needs and closes it before answering, except
 //! the files the application holds ([`FsHostStd::hold`]): closing any
@@ -15,9 +16,10 @@ use std::{
 };
 
 use io_free::{
+    app::{self, Serve},
     buffer::HostBuffers,
     fs::{
-        FsError, FsIo, FsYield,
+        Fs, FsError, FsIo, FsYield,
         dir::{FsDirCreate, FsDirEntry, FsDirRead, FsDirRemove, FsDirRemoveParams, FsDirSync},
         file::{
             FsFileCopy, FsFileRead, FsFileReadRange, FsFileReadRangeParams, FsFileRemove,
@@ -27,6 +29,7 @@ use io_free::{
         path::{FsKind, FsMeta, FsPathCanonicalize, FsPathMeta, FsPathPair, FsPathRename},
     },
     pump::Answer,
+    slot,
     vocab::Yields,
 };
 use log::trace;
@@ -90,92 +93,6 @@ impl FsHostStd {
                 true
             }
             None => false,
-        }
-    }
-
-    /// Answers a request of io-free's filesystem group.
-    ///
-    /// For a vocabulary entry `Fs(group io_free::fs_group)`, its arm is
-    /// `Yield::Fs(ask) => host.answer(ask, answer)`.
-    pub fn answer<V: FsIo, B: HostBuffers>(&mut self, ask: FsYield, answer: Answer<'_, V, B>) {
-        match ask {
-            FsYield::FileRead(path) => {
-                trace!("read file {path}");
-
-                let file = self.open(&path, OpenOptions::new().read(true));
-                let reply = file.and_then(|file| {
-                    let mut file = file.get();
-                    let mut bytes = Vec::new();
-                    file.seek(SeekFrom::Start(0)).map_err(fs_error)?;
-                    file.read_to_end(&mut bytes).map_err(fs_error)?;
-                    Ok(bytes)
-                });
-
-                answer.reply(<V as Yields<FsFileRead>>::reply(reply));
-            }
-            FsYield::FileWrite(params) => {
-                let reply = self.file_write(&params);
-                answer.reply(<V as Yields<FsFileWrite>>::reply(reply));
-            }
-            FsYield::FileReadRange(params) => {
-                let reply = self.file_read_range(&params);
-                answer.reply(<V as Yields<FsFileReadRange>>::reply(reply));
-            }
-            FsYield::FileWriteRange(params) => {
-                let reply = self.file_write_range(&params);
-                answer.reply(<V as Yields<FsFileWriteRange>>::reply(reply));
-            }
-            FsYield::FileTruncate(params) => {
-                trace!("truncate file {} to {}", params.path, params.len);
-
-                let file = self.open(&params.path, OpenOptions::new().write(true));
-                let reply = file.and_then(|file| file.get().set_len(params.len).map_err(fs_error));
-
-                answer.reply(<V as Yields<FsFileTruncate>>::reply(reply));
-            }
-            FsYield::FileRemove(path) => {
-                let reply = self.file_remove(&path);
-                answer.reply(<V as Yields<FsFileRemove>>::reply(reply));
-            }
-            FsYield::FileCopy(FsPathPair { from, to }) => {
-                let reply = self.file_copy(&from, &to);
-                answer.reply(<V as Yields<FsFileCopy>>::reply(reply));
-            }
-            FsYield::FileSync(path) => {
-                let reply = self.file_sync(&path);
-                answer.reply(<V as Yields<FsFileSync>>::reply(reply));
-            }
-            FsYield::DirRead(path) => {
-                let reply = self.dir_read(&path);
-                answer.reply(<V as Yields<FsDirRead>>::reply(reply));
-            }
-            FsYield::DirCreate(path) => {
-                trace!("create dir {path}");
-                let reply = fs::create_dir_all(&path).map_err(fs_error);
-                answer.reply(<V as Yields<FsDirCreate>>::reply(reply));
-            }
-            FsYield::DirRemove(params) => {
-                let reply = self.dir_remove(&params);
-                answer.reply(<V as Yields<FsDirRemove>>::reply(reply));
-            }
-            FsYield::DirSync(path) => {
-                trace!("sync dir {path}");
-                let reply = sync_dir(&path).map_err(fs_error);
-                answer.reply(<V as Yields<FsDirSync>>::reply(reply));
-            }
-            FsYield::PathRename(FsPathPair { from, to }) => {
-                let reply = self.path_rename(&from, &to);
-                answer.reply(<V as Yields<FsPathRename>>::reply(reply));
-            }
-            FsYield::PathMeta(path) => {
-                trace!("stat {path}");
-                let reply = fs::metadata(&path).map(|meta| fs_meta(&meta));
-                answer.reply(<V as Yields<FsPathMeta>>::reply(reply.map_err(fs_error)));
-            }
-            FsYield::PathCanonicalize(path) => {
-                let reply = self.path_canonicalize(&path);
-                answer.reply(<V as Yields<FsPathCanonicalize>>::reply(reply));
-            }
         }
     }
 
@@ -516,6 +433,107 @@ impl FsHostStd {
         }
     }
 }
+
+/// Built from nothing, holding no file.
+impl app::Module<'_> for FsHostStd {
+    type Vocab = Fs;
+    type View = ();
+
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+}
+
+/// Serves io-free's filesystem group.
+impl<V: FsIo> Serve<Fs, V> for FsHostStd {
+    fn serve<B: HostBuffers>(&mut self, ask: FsYield, answer: Answer<'_, V, B>) {
+        match ask {
+            FsYield::FileRead(path) => {
+                trace!("read file {path}");
+
+                let file = self.open(&path, OpenOptions::new().read(true));
+                let reply = file.and_then(|file| {
+                    let mut file = file.get();
+                    let mut bytes = Vec::new();
+                    file.seek(SeekFrom::Start(0)).map_err(fs_error)?;
+                    file.read_to_end(&mut bytes).map_err(fs_error)?;
+                    Ok(bytes)
+                });
+
+                answer.reply(<V as Yields<FsFileRead>>::reply(reply));
+            }
+            FsYield::FileWrite(params) => {
+                let reply = self.file_write(&params);
+                answer.reply(<V as Yields<FsFileWrite>>::reply(reply));
+            }
+            FsYield::FileReadRange(params) => {
+                let reply = self.file_read_range(&params);
+                answer.reply(<V as Yields<FsFileReadRange>>::reply(reply));
+            }
+            FsYield::FileWriteRange(params) => {
+                let reply = self.file_write_range(&params);
+                answer.reply(<V as Yields<FsFileWriteRange>>::reply(reply));
+            }
+            FsYield::FileTruncate(params) => {
+                trace!("truncate file {} to {}", params.path, params.len);
+
+                let file = self.open(&params.path, OpenOptions::new().write(true));
+                let reply = file.and_then(|file| file.get().set_len(params.len).map_err(fs_error));
+
+                answer.reply(<V as Yields<FsFileTruncate>>::reply(reply));
+            }
+            FsYield::FileRemove(path) => {
+                let reply = self.file_remove(&path);
+                answer.reply(<V as Yields<FsFileRemove>>::reply(reply));
+            }
+            FsYield::FileCopy(FsPathPair { from, to }) => {
+                let reply = self.file_copy(&from, &to);
+                answer.reply(<V as Yields<FsFileCopy>>::reply(reply));
+            }
+            FsYield::FileSync(path) => {
+                let reply = self.file_sync(&path);
+                answer.reply(<V as Yields<FsFileSync>>::reply(reply));
+            }
+            FsYield::DirRead(path) => {
+                let reply = self.dir_read(&path);
+                answer.reply(<V as Yields<FsDirRead>>::reply(reply));
+            }
+            FsYield::DirCreate(path) => {
+                trace!("create dir {path}");
+                let reply = fs::create_dir_all(&path).map_err(fs_error);
+                answer.reply(<V as Yields<FsDirCreate>>::reply(reply));
+            }
+            FsYield::DirRemove(params) => {
+                let reply = self.dir_remove(&params);
+                answer.reply(<V as Yields<FsDirRemove>>::reply(reply));
+            }
+            FsYield::DirSync(path) => {
+                trace!("sync dir {path}");
+                let reply = sync_dir(&path).map_err(fs_error);
+                answer.reply(<V as Yields<FsDirSync>>::reply(reply));
+            }
+            FsYield::PathRename(FsPathPair { from, to }) => {
+                let reply = self.path_rename(&from, &to);
+                answer.reply(<V as Yields<FsPathRename>>::reply(reply));
+            }
+            FsYield::PathMeta(path) => {
+                trace!("stat {path}");
+                let reply = fs::metadata(&path).map(|meta| fs_meta(&meta));
+                answer.reply(<V as Yields<FsPathMeta>>::reply(reply.map_err(fs_error)));
+            }
+            FsYield::PathCanonicalize(path) => {
+                let reply = self.path_canonicalize(&path);
+                answer.reply(<V as Yields<FsPathCanonicalize>>::reply(reply));
+            }
+        }
+    }
+}
+
+/// The module `app!` reads.
+pub type Module<'a> = FsHostStd;
+
+/// Its slot.
+pub type Slot = slot::Fs;
 
 /// A file held open: what it is, the path it was held at, and its
 /// descriptor.

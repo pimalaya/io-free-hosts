@@ -6,7 +6,7 @@ status: current
 
 # Process
 
-The blocking std answer to io-free's program runs, under the `process` and `std` features. A coroutine needing a program run (a secret command, a sendmail) asks `ProcessExec`, and the application answers it with `ProcessHostStd`.
+The blocking process module of an application's catalogue, under the `process` and `std` features. A coroutine needing a program run (a secret command, a sendmail) asks `ProcessExec`, and `ProcessHostStd` answers it.
 
 ### Requirement: A program run for a coroutine
 
@@ -16,3 +16,7 @@ The blocking std answer to io-free's program runs, under the `process` and `std`
 - GIVEN a command naming no program on the path
 - WHEN it is run
 - THEN the output has no exit code and says why on its standard error
+
+### Requirement: A catalogue module
+
+`process::std` SHALL export `Module<'a>`, naming `ProcessHostStd`, and `Slot`, naming io-free's `slot::Process`. The module SHALL be built from nothing, lending no terminal, and SHALL serve `ProcessExec` with `exec`; an application lending the terminal sets `terminal` on its `App`'s module.

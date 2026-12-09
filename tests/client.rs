@@ -14,7 +14,10 @@ use io_free::net::{
     connect::{NetEndpoint, NetProfile},
 };
 use io_free_hosts::{
-    net::std::NetHostStd,
+    net::{
+        std::NetHostStd,
+        view::{NetProfileView, NetView},
+    },
     tls::{Tls, TlsClient, TlsProvider, TlsServer},
 };
 use rcgen::{BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair};
@@ -113,7 +116,7 @@ fn serve(pki: &Pki) -> (u16, thread::JoinHandle<Result<(), String>>) {
 
 /// A host trusting the CA, presenting the client certificate when
 /// `client`, and the handle of its TLS stream to the server on `port`.
-fn connect(pki: &Pki, client: bool, port: u16) -> (NetHostStd, Handle) {
+fn connect(pki: &Pki, client: bool, port: u16) -> (NetHostStd<'static>, Handle) {
     let tls = Tls {
         provider: Some(TlsProvider::Rustls),
         server: Some(TlsServer {
@@ -126,7 +129,16 @@ fn connect(pki: &Pki, client: bool, port: u16) -> (NetHostStd, Handle) {
         ..Default::default()
     };
 
-    let mut host = NetHostStd::new(tls);
+    let mut view = NetView::default();
+    view.profiles.insert(
+        NetProfile::default(),
+        NetProfileView {
+            tls,
+            ..Default::default()
+        },
+    );
+
+    let mut host = NetHostStd::new(Box::leak(Box::new(view)));
     let endpoint = NetEndpoint::Tls {
         host: "localhost".into(),
         port,

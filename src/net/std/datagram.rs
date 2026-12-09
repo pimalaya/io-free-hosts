@@ -12,10 +12,11 @@ use std::{
 };
 
 use io_free::{
+    app::Serve,
     buffer::HostBuffers,
     net::{
         Handle, NetError,
-        datagram::{DatagramIo, DatagramYield, NetBind, NetBindData, NetSendTo},
+        datagram::{Datagram, DatagramIo, DatagramYield, NetBind, NetBindData, NetSendTo},
         wait::NetWait,
     },
     pump::Answer,
@@ -25,7 +26,7 @@ use log::{debug, trace};
 
 use crate::net::std::NetHostStd;
 
-impl NetHostStd {
+impl NetHostStd<'_> {
     /// Binds a UDP socket on `local`, giving its handle and the address
     /// bound (the port the system picked for port 0).
     pub fn bind(&mut self, local: SocketAddr) -> Result<NetBindData, NetError> {
@@ -68,17 +69,15 @@ impl NetHostStd {
         datagram.clear();
         Ok(datagram)
     }
+}
 
-    /// Answers a request of io-free's datagram group, refusing [`NetWait`].
-    ///
-    /// For a vocabulary entry `Datagram(group io_free::datagram_group)`,
-    /// its arm is `Yield::Datagram(ask) => host.answer_datagram(ask,
-    /// answer)`.
-    pub fn answer_datagram<V: DatagramIo, B: HostBuffers>(
-        &mut self,
-        ask: DatagramYield,
-        answer: Answer<'_, V, B>,
-    ) {
+/// Serves io-free's datagram group, refusing [`NetWait`].
+///
+/// For a hand-written pump: no catalogue module fills the datagram slot,
+/// whose sockets a `NetClose` of the net slot closes, so both slots would
+/// need one host.
+impl<V: DatagramIo> Serve<Datagram, V> for NetHostStd<'_> {
+    fn serve<B: HostBuffers>(&mut self, ask: DatagramYield, answer: Answer<'_, V, B>) {
         match ask {
             DatagramYield::Bind(local) => {
                 answer.reply(<V as Yields<NetBind>>::reply(self.bind(local)));

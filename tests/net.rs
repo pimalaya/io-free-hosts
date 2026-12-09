@@ -23,7 +23,10 @@ use io_free::net::{
     connect::{NetEndpoint, NetProfile},
 };
 use io_free_hosts::{
-    net::std::NetHostStd,
+    net::{
+        std::NetHostStd,
+        view::{NetProfileView, NetView},
+    },
     tls::{Tls, TlsAccept, TlsProvider, TlsServer},
 };
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
@@ -152,16 +155,37 @@ fn serve(pki: &Pki, starttls: bool) -> u16 {
     port
 }
 
-fn host(pki: &Pki, provider: TlsProvider) -> NetHostStd {
-    let tls = Tls {
+/// TLS through `provider`, trusting the CA of `pki`.
+fn pki_tls(pki: &Pki, provider: TlsProvider) -> Tls {
+    Tls {
         provider: Some(provider),
         server: Some(TlsServer {
             cert: pki.ca.clone(),
         }),
         ..Default::default()
+    }
+}
+
+/// A host trusting the CA of `pki` through `provider`.
+fn host(pki: &Pki, provider: TlsProvider) -> NetHostStd<'static> {
+    host_of(tls_view(pki_tls(pki, provider)))
+}
+
+/// A host built from `view`, kept for the test's life.
+fn host_of(view: NetView) -> NetHostStd<'static> {
+    NetHostStd::new(Box::leak(Box::new(view)))
+}
+
+/// A view whose profile 0 secures its streams with `tls`.
+fn tls_view(tls: Tls) -> NetView {
+    let profile = NetProfileView {
+        tls,
+        ..Default::default()
     };
 
-    NetHostStd::new(tls)
+    let mut view = NetView::default();
+    view.profiles.insert(NetProfile::default(), profile);
+    view
 }
 
 /// Reads until a line ends, the way a protocol coroutine reads a reply.
@@ -216,29 +240,41 @@ fn starttls_secures_the_stream_under_its_handle() {
     assert_eq!(read_line(&mut host, handle), "smtp ping\r\n");
 }
 
-#[test]
-fn an_upgrade_naming_another_host_is_refused() {
-    let pki = pki("other-host");
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let mut host = host(&pki, TlsProvider::Rustls);
-
+/// Opens a plain stream of `host` to a STARTTLS server holding the leaf of
+/// `pki`, through its address, then upgrades it verifying `name`.
+fn starttls_to(host: &mut NetHostStd, pki: &Pki, name: &str) -> (Handle, Result<(), NetError>) {
     let endpoint = NetEndpoint::Tcp {
-        host: "localhost".into(),
-        port,
+        host: "127.0.0.1".into(),
+        port: serve(pki, true),
     };
     let handle = host.connect(endpoint, NetProfile::default()).unwrap();
-    let refused = host.tls_upgrade(handle, "example.org", Vec::new());
+    host.write(handle, b"STARTTLS\r\n").unwrap();
+    assert_eq!(read_line(host, handle), "220 Go\r\n");
 
-    let err = refused.unwrap_err().to_string();
-    assert_eq!(err, "Network request failed");
+    (handle, host.tls_upgrade(handle, name, vec!["smtp".into()]))
+}
+
+/// The upgrade verifies the name it asks, not the one the stream connected
+/// to, as a tunnel through a proxy needs; another name fails the handshake.
+#[test]
+fn an_upgrade_verifies_the_name_it_asks() {
+    let pki = pki("asked-name");
+    let mut host = host(&pki, TlsProvider::Rustls);
+
+    let (handle, upgraded) = starttls_to(&mut host, &pki, "localhost");
+    upgraded.unwrap();
+    host.write(handle, b"ping\r\n").unwrap();
+    assert_eq!(read_line(&mut host, handle), "smtp ping\r\n");
+
+    let (_, refused) = starttls_to(&mut host, &pki, "example.org");
+    assert!(matches!(refused, Err(NetError::Failed(_))), "{refused:?}");
 }
 
 #[test]
 fn a_silent_peer_times_the_read_out() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut host = NetHostStd::new(Tls::default());
+    let mut host = host_of(NetView::default());
 
     let endpoint = NetEndpoint::Tcp {
         host: "127.0.0.1".into(),
@@ -260,7 +296,7 @@ fn a_silent_peer_times_the_read_out() {
 
 #[test]
 fn two_reads_asking_different_timeouts_each_honour_their_own() {
-    let mut host = NetHostStd::new(Tls::default());
+    let mut host = host_of(NetView::default());
     let (handle, _peer) = plain_pair(&mut host);
 
     let short = Duration::from_millis(50);
@@ -281,7 +317,7 @@ fn two_reads_asking_different_timeouts_each_honour_their_own() {
 
 #[test]
 fn a_read_asking_none_after_one_asking_a_timeout_waits_for_late_bytes() {
-    let mut host = NetHostStd::new(Tls::default());
+    let mut host = host_of(NetView::default());
     let (handle, mut peer) = plain_pair(&mut host);
 
     let read = host.read(handle, &mut [0u8; 8], Some(Duration::from_millis(50)));
@@ -299,7 +335,7 @@ fn a_read_asking_none_after_one_asking_a_timeout_waits_for_late_bytes() {
 
 #[test]
 fn an_unknown_handle_is_refused() {
-    let mut host = NetHostStd::new(Tls::default());
+    let mut host = host_of(NetView::default());
 
     assert!(host.write(Handle(7), b"x").is_err());
     assert!(host.read(Handle(7), &mut [0u8; 1], None).is_err());
@@ -307,7 +343,7 @@ fn an_unknown_handle_is_refused() {
 
 /// A host whose profile 0 trusts the system roots alone and whose profile
 /// 1 trusts the run's CA.
-fn two_profiles(pki: &Pki) -> NetHostStd {
+fn two_profiles(pki: &Pki) -> NetHostStd<'static> {
     let system = Tls {
         provider: Some(TlsProvider::Rustls),
         ..Default::default()
@@ -320,9 +356,14 @@ fn two_profiles(pki: &Pki) -> NetHostStd {
         ..Default::default()
     };
 
-    let mut host = NetHostStd::new(system);
-    host.set_profile(NetProfile(1), private);
-    host
+    let mut view = tls_view(system);
+    let private = NetProfileView {
+        tls: private,
+        ..Default::default()
+    };
+
+    view.profiles.insert(NetProfile(1), private);
+    host_of(view)
 }
 
 #[test]
@@ -367,7 +408,7 @@ fn an_upgrade_takes_the_tls_of_its_streams_profile() {
 fn an_unknown_profile_is_refused_before_connecting() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut host = NetHostStd::new(Tls::default());
+    let mut host = host_of(NetView::default());
 
     let endpoint = NetEndpoint::Tcp {
         host: "127.0.0.1".into(),
@@ -431,7 +472,7 @@ fn plain_pair(host: &mut NetHostStd) -> (Handle, std::net::TcpStream) {
 
 #[test]
 fn a_zero_timeout_read_of_an_idle_stream_times_out_at_once() {
-    let mut host = NetHostStd::new(Tls::default());
+    let mut host = host_of(NetView::default());
     let (handle, _peer) = plain_pair(&mut host);
 
     let elapsed = zero_reads(&mut host, handle);
@@ -440,7 +481,7 @@ fn a_zero_timeout_read_of_an_idle_stream_times_out_at_once() {
 
 #[test]
 fn a_zero_timeout_read_takes_what_is_there_then_blocks_again() {
-    let mut host = NetHostStd::new(Tls::default());
+    let mut host = host_of(NetView::default());
     let (handle, mut peer) = plain_pair(&mut host);
 
     peer.write_all(b"hi").unwrap();
@@ -486,10 +527,12 @@ fn a_zero_timeout_read_of_an_idle_tls_stream_times_out_at_once() {
 }
 
 /// A host whose connects and writes take [`NET_DEADLINE`] at most.
-fn bounded(mut host: NetHostStd) -> NetHostStd {
-    host.set_connect_timeout(Some(NET_DEADLINE));
-    host.set_write_timeout(Some(NET_DEADLINE));
-    host
+fn bounded(tls: Tls) -> NetHostStd<'static> {
+    host_of(NetView {
+        connect_timeout: Some(NET_DEADLINE),
+        write_timeout: Some(NET_DEADLINE),
+        ..tls_view(tls)
+    })
 }
 
 /// Accepts one connection and holds it 30 s, answering and reading
@@ -550,7 +593,7 @@ fn a_silent_tls_server_fails_the_connect_within_the_deadline() {
             provider: Some(TlsProvider::Rustls),
             ..Default::default()
         };
-        let mut host = bounded(NetHostStd::new(tls));
+        let mut host = bounded(tls);
         host.connect(tls_endpoint(port), NetProfile::default())
     });
 
@@ -570,7 +613,7 @@ fn a_silent_tls_server_fails_the_native_tls_connect_within_the_deadline() {
             provider: Some(TlsProvider::NativeTls),
             ..Default::default()
         };
-        let mut host = bounded(NetHostStd::new(tls));
+        let mut host = bounded(tls);
         host.connect(tls_endpoint(port), NetProfile::default())
     });
 
@@ -589,7 +632,7 @@ fn a_starttls_upgrade_against_a_silent_peer_fails_within_the_deadline() {
             provider: Some(TlsProvider::Rustls),
             ..Default::default()
         };
-        let mut host = bounded(NetHostStd::new(tls));
+        let mut host = bounded(tls);
         let endpoint = NetEndpoint::Tcp {
             host: "localhost".into(),
             port,
@@ -608,7 +651,7 @@ fn a_peer_not_reading_fails_a_large_write_within_the_deadline() {
     let port = serve_silent(false);
 
     let ((written, next), _) = within(move || {
-        let mut host = bounded(NetHostStd::new(Tls::default()));
+        let mut host = bounded(Tls::default());
         let endpoint = NetEndpoint::Tcp {
             host: "127.0.0.1".into(),
             port,
@@ -648,7 +691,7 @@ fn serve_tls_not_reading(pki: &Pki) -> u16 {
 fn a_tls_peer_not_reading_fails_a_large_write_within_the_deadline() {
     let pki = pki("write-deadline");
     let port = serve_tls_not_reading(&pki);
-    let mut host = bounded(host(&pki, TlsProvider::Rustls));
+    let mut host = bounded(pki_tls(&pki, TlsProvider::Rustls));
 
     let ((written, next), _) = within(move || {
         let handle = host.connect(tls_endpoint(port), NetProfile::default());
@@ -699,7 +742,7 @@ fn a_large_write_reaches_the_tls_peer_whole() {
 
 #[test]
 fn without_deadlines_a_peer_reading_late_takes_the_whole_write() {
-    let mut host = NetHostStd::new(Tls::default());
+    let mut host = host_of(NetView::default());
     let (handle, peer) = plain_pair(&mut host);
 
     let reader = thread::spawn(move || {
@@ -750,7 +793,7 @@ fn serve_tls_late(pki: &Pki) -> u16 {
 fn the_connect_deadline_leaves_no_timeout_on_a_tls_stream() {
     let pki = pki("connect-deadline-gone");
     let port = serve_tls_late(&pki);
-    let mut host = bounded(host(&pki, TlsProvider::Rustls));
+    let mut host = bounded(pki_tls(&pki, TlsProvider::Rustls));
 
     let handle = host.connect(tls_endpoint(port), NetProfile::default());
     let handle = handle.unwrap();
@@ -760,8 +803,10 @@ fn the_connect_deadline_leaves_no_timeout_on_a_tls_stream() {
 
 #[test]
 fn a_read_asking_none_times_out_under_the_read_deadline() {
-    let mut host = NetHostStd::new(Tls::default());
-    host.set_read_timeout(Some(NET_DEADLINE));
+    let mut host = host_of(NetView {
+        read_timeout: Some(NET_DEADLINE),
+        ..NetView::default()
+    });
     let (handle, peer) = plain_pair(&mut host);
 
     let (read, elapsed) = within(move || {
@@ -776,8 +821,10 @@ fn a_read_asking_none_times_out_under_the_read_deadline() {
 
 #[test]
 fn a_read_asking_a_timeout_keeps_it_under_the_read_deadline() {
-    let mut host = NetHostStd::new(Tls::default());
-    host.set_read_timeout(Some(Duration::from_secs(60)));
+    let mut host = host_of(NetView {
+        read_timeout: Some(Duration::from_secs(60)),
+        ..NetView::default()
+    });
     let (handle, peer) = plain_pair(&mut host);
 
     let (read, _) = within(move || {
@@ -791,8 +838,10 @@ fn a_read_asking_a_timeout_keeps_it_under_the_read_deadline() {
 
 #[test]
 fn a_zero_timeout_read_waits_for_none_under_the_read_deadline() {
-    let mut host = NetHostStd::new(Tls::default());
-    host.set_read_timeout(Some(NET_DEADLINE));
+    let mut host = host_of(NetView {
+        read_timeout: Some(NET_DEADLINE),
+        ..NetView::default()
+    });
     let (handle, _peer) = plain_pair(&mut host);
 
     let elapsed = zero_reads(&mut host, handle);
@@ -800,30 +849,8 @@ fn a_zero_timeout_read_waits_for_none_under_the_read_deadline() {
 }
 
 #[test]
-fn the_read_deadline_leaves_no_timeout_on_the_stream() {
-    let mut host = NetHostStd::new(Tls::default());
-    host.set_read_timeout(Some(NET_DEADLINE));
-    let (handle, mut peer) = plain_pair(&mut host);
-
-    let mut buf = [0u8; 8];
-    let read = host.read(handle, &mut buf, None);
-    assert!(matches!(read, Err(NetError::TimedOut)), "{read:?}");
-
-    host.set_read_timeout(None);
-
-    let writer = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
-        peer.write_all(b"late\r\n").unwrap();
-        peer
-    });
-
-    assert_eq!(read_line(&mut host, handle), "late\r\n");
-    drop(writer.join().unwrap());
-}
-
-#[test]
 fn the_deadlines_leave_no_timeout_on_a_plain_stream() {
-    let mut host = bounded(NetHostStd::new(Tls::default()));
+    let mut host = bounded(Tls::default());
     let (handle, mut peer) = plain_pair(&mut host);
 
     host.write(handle, b"ping\r\n").unwrap();
@@ -851,8 +878,10 @@ fn serve_accept(pki: &Pki, provider: TlsProvider) -> u16 {
     };
 
     thread::spawn(move || {
-        let mut host = NetHostStd::default();
-        host.set_tls_accept(Some(accept));
+        let mut host = host_of(NetView {
+            tls_accept: Some(accept),
+            ..NetView::default()
+        });
 
         let (tcp, _) = listener.accept().unwrap();
         let handle = host.attach(tcp).unwrap();
@@ -926,7 +955,7 @@ fn an_accept_without_a_certificate_is_refused() {
     let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (tcp, _) = listener.accept().unwrap();
 
-    let mut host = NetHostStd::default();
+    let mut host = host_of(NetView::default());
     let handle = host.attach(tcp).unwrap();
     let refused = host.tls_accept(handle, Vec::new());
 
@@ -947,7 +976,7 @@ fn an_attached_stream_keeps_the_timeout_of_its_last_read() {
     let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (mut peer, _) = listener.accept().unwrap();
 
-    let mut host = NetHostStd::default();
+    let mut host = host_of(NetView::default());
     let handle = host.attach(socket.try_clone().unwrap()).unwrap();
     let mut buf = [0; 8];
 

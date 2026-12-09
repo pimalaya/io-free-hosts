@@ -1,0 +1,202 @@
+//! # Live proxy
+//!
+//! The net module through a real SOCKS5 proxy, spawned in Docker by
+//! tests/proxy.sh: each test reads the banner of a target only the proxy
+//! can resolve.
+//!
+//! ```sh
+//! ./tests/proxy.sh
+//! cargo test --test proxy -- --ignored
+//! ./tests/proxy.sh down
+//! ```
+
+#![cfg(all(feature = "std", feature = "net"))]
+
+use std::{collections::BTreeMap, error::Error, time::Duration};
+
+use io_free::{
+    io::Io,
+    net::{
+        NetError, NetIo,
+        connect::{NetEndpoint, NetProfile},
+    },
+    run::Run,
+};
+use io_free_hosts::net::{
+    proxy::{NetProxy, NetProxyCredentials, NetProxyError, NetProxyServer},
+    view::{NetProfileView, NetView},
+};
+use io_socks::rfc1928::connect::Socks5ConnectError;
+use secrecy::SecretString;
+
+/// An env module answering from the configuration.
+mod env_map {
+    use io_free::{
+        app::{self, Serve},
+        buffer::HostBuffers,
+        env::EnvGet,
+        pump::Answer,
+        slot,
+        vocab::Yields,
+    };
+
+    use crate::Config;
+
+    pub struct EnvMap<'a>(&'a Config);
+
+    impl<'a> app::Module<'a> for EnvMap<'a> {
+        type Vocab = EnvGet;
+        type View = &'a Config;
+
+        fn new(config: &'a Config) -> Self {
+            Self(config)
+        }
+    }
+
+    impl<V: Yields<EnvGet>> Serve<EnvGet, V> for EnvMap<'_> {
+        fn serve<B: HostBuffers>(&mut self, name: String, answer: Answer<'_, V, B>) {
+            answer.reply(V::reply(self.0.env.get(name.as_str()).cloned()));
+        }
+    }
+
+    /// The module `app!` reads.
+    pub type Module<'a> = EnvMap<'a>;
+
+    /// Its slot.
+    pub type Slot = slot::Env;
+}
+
+io_free::app! {
+    net: io_free_hosts::net::std;
+    env: crate::env_map;
+}
+
+const PROXY_HOST: &str = "127.0.0.1";
+const PROXY_PORT: u16 = 11080;
+const PROXY_AUTH_PORT: u16 = 11081;
+const BANNER: &str = "io-free-hosts-tunnel-ok";
+
+/// The application's configuration.
+pub struct Config {
+    net: NetView,
+    env: BTreeMap<&'static str, String>,
+}
+
+impl AsRef<NetView> for Config {
+    fn as_ref(&self) -> &NetView {
+        &self.net
+    }
+}
+
+impl AsRef<Config> for Config {
+    fn as_ref(&self) -> &Config {
+        self
+    }
+}
+
+/// A configuration whose profile 0 goes through `proxy`, with an empty
+/// environment, its reads bounded so a broken tunnel fails.
+fn config(proxy: NetProxy, env: &[(&'static str, &str)]) -> Config {
+    let mut net = NetView {
+        read_timeout: Some(Duration::from_secs(10)),
+        connect_timeout: Some(Duration::from_secs(10)),
+        ..NetView::default()
+    };
+
+    let profile = NetProfileView {
+        proxy,
+        ..Default::default()
+    };
+
+    net.profiles.insert(NetProfile::default(), profile);
+
+    let env = env.iter().map(|(key, value)| (*key, value.to_string()));
+
+    Config {
+        net,
+        env: env.collect(),
+    }
+}
+
+fn socks5(port: u16, credentials: Option<(&str, &str)>) -> NetProxy {
+    let credentials = credentials.map(|(user, pass)| NetProxyCredentials {
+        user: user.into(),
+        pass: SecretString::from(pass),
+    });
+
+    NetProxy::Socks5(NetProxyServer {
+        host: PROXY_HOST.into(),
+        port,
+        credentials,
+    })
+}
+
+/// Connects to the echo target and reads its banner.
+async fn banner<V: NetIo>(io: Io<V>) -> Result<String, NetError> {
+    let endpoint = NetEndpoint::Tcp {
+        host: "echo".into(),
+        port: 7,
+    };
+
+    let handle = io.connect(endpoint, NetProfile::default()).await?;
+
+    let banner = io
+        .read_until(handle, |mut view| {
+            let end = view.data().iter().position(|byte| *byte == b'\n')?;
+            let line = String::from_utf8_lossy(&view.data()[..end]).into_owned();
+            view.consume(end + 1);
+            Some(line)
+        })
+        .await?;
+
+    io.close(handle).await?;
+    Ok(banner)
+}
+
+#[test]
+#[ignore = "needs tests/proxy.sh"]
+fn tunnels_without_authentication() {
+    let config = config(socks5(PROXY_PORT, None), &[]);
+    let banner = App::new(&config).run(banner).unwrap();
+    assert_eq!(banner, BANNER);
+}
+
+#[test]
+#[ignore = "needs tests/proxy.sh"]
+fn tunnels_with_credentials() {
+    let config = config(socks5(PROXY_AUTH_PORT, Some(("test", "secret"))), &[]);
+    let banner = App::new(&config).run(banner).unwrap();
+    assert_eq!(banner, BANNER);
+}
+
+/// Some proxies reject the sub-negotiation (`AuthRejected`), others, such
+/// as 3proxy, deny the request (`Reply(_)`): both fail the connect.
+#[test]
+#[ignore = "needs tests/proxy.sh"]
+fn wrong_credentials_are_rejected() {
+    let config = config(socks5(PROXY_AUTH_PORT, Some(("test", "wrong"))), &[]);
+    let err = App::new(&config).run(banner).unwrap_err();
+
+    let source = err
+        .source()
+        .and_then(|err| err.downcast_ref::<NetProxyError>());
+    let Some(NetProxyError::Socks5Handshake { source, .. }) = source else {
+        panic!("expected a handshake error, got {err:?}");
+    };
+
+    let refused = matches!(
+        source,
+        Socks5ConnectError::AuthRejected | Socks5ConnectError::Reply(_)
+    );
+
+    assert!(refused, "{source:?}");
+}
+
+#[test]
+#[ignore = "needs tests/proxy.sh"]
+fn the_system_proxy_carries_its_credentials() {
+    let url = format!("socks5h://test:secret@{PROXY_HOST}:{PROXY_AUTH_PORT}");
+    let config = config(NetProxy::System, &[("all_proxy", &url)]);
+    let banner = App::new(&config).run(banner).unwrap();
+    assert_eq!(banner, BANNER);
+}

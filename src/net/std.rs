@@ -1,8 +1,17 @@
 //! # Net std
 //!
-//! [`NetHostStd`], the blocking host of io-free's network requests. Its
-//! submodules split it by concern: connect, tls, datagram, and the sockets
-//! with their timeouts (socket, transport).
+//! [`NetHostStd`], the blocking net module of an application's catalogue:
+//! a plain host answering io-free's network requests, built from the
+//! application's [`NetView`], fronting each `NetConnect` with
+//! [`net_connect`]. Its submodules split it by concern: connect, tls,
+//! datagram, and the sockets with their timeouts (socket, transport).
+//!
+//! ```rust,ignore
+//! io_free::app! {
+//!     net: io_free_hosts::net::std;
+//!     env: io_free_hosts::env::std;
+//! }
+//! ```
 
 mod connect;
 mod datagram;
@@ -12,109 +21,90 @@ mod transport;
 
 #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
 use std::sync::Arc;
-use std::{collections::BTreeMap, io, time::Duration};
+use std::{collections::BTreeMap, future::Future, io, time::Duration};
 
 use io_free::{
+    app::{self, Serve},
     buffer::HostBuffers,
+    env::EnvGet,
+    io::Io,
     net::{
-        Handle, NetClose, NetError, NetIo, NetRead, NetWrite, NetYield,
-        connect::{NetConnect, NetConnectTo, NetProfile},
+        Handle, Net, NetClose, NetError, NetIo, NetOpenIo, NetRead, NetWrite, NetYield,
+        connect::{NetConnect, NetConnectTo, NetOpen, NetProfile},
         tls::NetTlsUpgrade,
     },
     pump::Answer,
-    vocab::Yields,
+    slot,
+    vocab::{Vocab, Yields},
 };
 use log::debug;
 
 use crate::{
-    net::std::{
-        datagram::NetDatagram,
-        socket::{NetSocketWait, is_timeout, socket_timeout},
-        tls::NetAccept,
-        transport::NetTransport,
+    net::{
+        connect::net_connect,
+        std::{
+            datagram::NetDatagram,
+            socket::{NetSocketWait, is_timeout, socket_timeout},
+            tls::NetAccept,
+            transport::NetTransport,
+        },
+        view::NetView,
     },
     tls::Tls,
 };
 
 /// The streams and datagram sockets of an application, each behind its
-/// handle, with the settings they open with.
+/// handle, opened with the settings of its [`NetView`].
 ///
 /// Failures reach the coroutine as [`NetError`], their source chain kept.
 /// A socket operation interrupted by a signal, or not ready before its
 /// deadline, runs again.
 #[derive(Debug)]
-pub struct NetHostStd {
-    profiles: BTreeMap<NetProfile, NetSettings>,
-    accept: Option<NetAccept>,
+pub struct NetHostStd<'a> {
+    view: &'a NetView,
+    profiles: BTreeMap<NetProfile, NetSettings<'a>>,
+    accept: Option<NetAccept<'a>>,
     streams: Vec<NetStream>,
     datagrams: Vec<NetDatagram>,
     next: u32,
-    connect_timeout: Option<Duration>,
-    write_timeout: Option<Duration>,
-    read_timeout: Option<Duration>,
 }
 
-impl NetHostStd {
-    /// Creates a host whose profile 0 secures its streams with `tls`.
-    pub fn new(tls: Tls) -> Self {
-        let mut host = Self {
-            profiles: BTreeMap::new(),
-            accept: None,
-            streams: Vec::new(),
-            datagrams: Vec::new(),
-            next: 0,
-            connect_timeout: None,
-            write_timeout: None,
-            read_timeout: None,
-        };
-
-        host.set_profile(NetProfile::default(), tls);
-        host
-    }
-
-    /// Bounds each socket operation of opening a stream: the TCP connect to
-    /// each resolved address and the TLS handshake.
+impl<'a> NetHostStd<'a> {
+    /// Creates a host holding the profiles, the deadlines and the server
+    /// certificate of `view`.
     ///
-    /// `None`, the default, waits for ever. The name resolution and the
-    /// Unix-domain connect are never bounded: std offers no timeout there.
-    pub fn set_connect_timeout(&mut self, timeout: Option<Duration>) {
-        self.connect_timeout = timeout;
-    }
+    /// Under rustls the certificate files of a profile are read at its
+    /// first handshake per ALPN list, then kept for the host's life.
+    pub fn new(view: &'a NetView) -> Self {
+        let profiles = view.profiles.iter().map(|(profile, settings)| {
+            let settings = NetSettings {
+                tls: &settings.tls,
+                #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
+                rustls: BTreeMap::new(),
+            };
 
-    /// Bounds each socket write of [`Self::write`], and what a rustls
-    /// session sends while reading.
-    ///
-    /// A write timing out drops its stream, having sent an unknown part.
-    /// `None`, the default, waits for ever.
-    pub fn set_write_timeout(&mut self, timeout: Option<Duration>) {
-        self.write_timeout = timeout;
-    }
+            (*profile, settings)
+        });
 
-    /// Bounds each socket read of a [`Self::read`] asking no timeout.
-    ///
-    /// The family's coroutines read with no timeout, so this is their read
-    /// deadline. `None`, the default, waits for ever.
-    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) {
-        self.read_timeout = timeout;
-    }
-
-    /// Sets the TLS of `profile`.
-    ///
-    /// Open streams keep their profile. Under rustls the certificate files
-    /// are read once per profile and ALPN list, again only after this.
-    pub fn set_profile(&mut self, profile: NetProfile, tls: Tls) {
-        let settings = NetSettings {
+        let accept = view.tls_accept.as_ref().map(|tls| NetAccept {
             tls,
             #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
             rustls: BTreeMap::new(),
-        };
+        });
 
-        self.profiles.insert(profile, settings);
+        Self {
+            view,
+            profiles: profiles.collect(),
+            accept,
+            streams: Vec::new(),
+            datagrams: Vec::new(),
+            next: 0,
+        }
     }
 
     /// Reads into `spare`, deciphering when the stream is secured.
     ///
-    /// Each socket read waits `timeout` at most, else the host's read
+    /// Each socket read waits `timeout` at most, else the view's read
     /// timeout. A zero timeout never blocks: it takes what a TLS session or
     /// the socket already holds, else answers [`NetError::TimedOut`].
     pub fn read(
@@ -125,8 +115,8 @@ impl NetHostStd {
     ) -> Result<usize, NetError> {
         let i = self.index(handle)?;
         let transport = &mut self.streams[i].transport;
-        let timeout = timeout.or(self.read_timeout.map(socket_timeout));
-        let write_timeout = self.write_timeout;
+        let timeout = timeout.or(self.view.read_timeout.map(socket_timeout));
+        let write_timeout = self.view.write_timeout;
 
         let read = match timeout {
             Some(Duration::ZERO) => transport.read_now(spare),
@@ -147,7 +137,7 @@ impl NetHostStd {
     pub fn write(&mut self, handle: Handle, bytes: &[u8]) -> Result<(), NetError> {
         let i = self.index(handle)?;
         let transport = &mut self.streams[i].transport;
-        let timeout = self.write_timeout;
+        let timeout = self.view.write_timeout;
 
         match transport.write(bytes, NetSocketWait::within(timeout)) {
             Ok(()) => Ok(()),
@@ -172,21 +162,50 @@ impl NetHostStd {
         Ok(())
     }
 
-    /// Answers a request of io-free's network group, dropping a stream's
-    /// read buffer on close.
-    ///
-    /// For a vocabulary entry `Net(group io_free::net_group)`, its arm is
-    /// `Yield::Net(ask) => host.answer(ask, answer)`.
-    pub fn answer<V: NetIo, B: HostBuffers>(
-        &mut self,
-        ask: NetYield,
-        mut answer: Answer<'_, V, B>,
-    ) {
+    /// The next handle, streams and datagram sockets counting together.
+    fn handle(&mut self) -> Handle {
+        let handle = Handle(self.next);
+        self.next += 1;
+        handle
+    }
+
+    fn index(&self, handle: Handle) -> Result<usize, NetError> {
+        let i = self.streams.iter().position(|s| s.handle == handle);
+        let unknown = || io::Error::new(io::ErrorKind::NotFound, "Unknown stream");
+        i.ok_or_else(|| NetError::failed(unknown()))
+    }
+}
+
+/// Builds the host from the application's [`NetView`].
+impl<'a> app::Module<'a> for NetHostStd<'a> {
+    type Vocab = Net;
+    type View = &'a NetView;
+
+    fn new(view: &'a NetView) -> Self {
+        Self::new(view)
+    }
+}
+
+/// Serves io-free's network group, each `NetConnect` through [`net_connect`]
+/// run as the front, the rest plainly; a stream's read buffer goes with its
+/// close.
+impl<'a, V> Serve<Net, V> for NetHostStd<'a>
+where
+    V: NetIo + NetOpenIo + Yields<EnvGet>,
+{
+    /// Answers every request but `NetConnect`, which only the front
+    /// answers: asked here, it is refused rather than opened directly.
+    fn serve<B: HostBuffers>(&mut self, ask: NetYield, mut answer: Answer<'_, V, B>) {
         match ask {
-            NetYield::Connect(NetConnectTo { endpoint, profile }) => {
+            NetYield::Connect(_) => {
+                let err = "NetConnect is answered by the net module's front";
+                let err = io::Error::new(io::ErrorKind::Unsupported, err);
+                answer.fail::<NetConnect>(NetError::failed(err));
+            }
+            NetYield::Open(NetConnectTo { endpoint, profile }) => {
                 match self.connect(endpoint, profile) {
-                    Ok(handle) => answer.reply(<V as Yields<NetConnect>>::reply(Ok(handle))),
-                    Err(err) => answer.fail::<NetConnect>(err),
+                    Ok(handle) => answer.reply(<V as Yields<NetOpen>>::reply(Ok(handle))),
+                    Err(err) => answer.fail::<NetOpen>(err),
                 }
             }
             NetYield::TlsUpgrade(params) => {
@@ -218,31 +237,32 @@ impl NetHostStd {
         }
     }
 
-    /// The next handle, streams and datagram sockets counting together.
-    fn handle(&mut self) -> Handle {
-        let handle = Handle(self.next);
-        self.next += 1;
-        handle
-    }
-
-    fn index(&self, handle: Handle) -> Result<usize, NetError> {
-        let i = self.streams.iter().position(|s| s.handle == handle);
-        let unknown = || io::Error::new(io::ErrorKind::NotFound, "Unknown stream");
-        i.ok_or_else(|| NetError::failed(unknown()))
-    }
-}
-
-impl Default for NetHostStd {
-    /// A host whose profile 0 takes the default TLS.
-    fn default() -> Self {
-        Self::new(Tls::default())
+    fn front(
+        &self,
+        io: Io<V>,
+        ask: NetYield,
+    ) -> Result<impl Future<Output = <V as Vocab>::Output<'static>> + use<'a, V>, NetYield> {
+        match ask {
+            NetYield::Connect(to) => {
+                let view = self.view;
+                let connect = net_connect(io, view, to);
+                Ok(async move { <V as Yields<NetConnect>>::reply(connect.await) })
+            }
+            ask => Err(ask),
+        }
     }
 }
+
+/// The module `app!` reads.
+pub type Module<'a> = NetHostStd<'a>;
+
+/// Its slot.
+pub type Slot = slot::Net;
 
 /// The settings of one profile, with the rustls configurations built for
 /// it, one per ALPN list.
 #[derive(Debug)]
-struct NetSettings {
+struct NetSettings<'a> {
     #[cfg_attr(
         not(any(
             feature = "rustls-aws",
@@ -251,13 +271,13 @@ struct NetSettings {
         )),
         expect(dead_code)
     )]
-    tls: Tls,
+    tls: &'a Tls,
     #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
     rustls: BTreeMap<Vec<String>, Arc<rustls::ClientConfig>>,
 }
 
-/// A stream: its transport, the host it connected to (the only name an
-/// upgrade may verify) and its profile.
+/// A stream: its transport, the host it connected to (none for a stream
+/// attached) and its profile.
 #[derive(Debug)]
 struct NetStream {
     handle: Handle,
@@ -267,10 +287,10 @@ struct NetStream {
 }
 
 /// The settings of `profile`, an unknown one failing.
-fn settings(
-    profiles: &mut BTreeMap<NetProfile, NetSettings>,
+fn settings<'p, 'a>(
+    profiles: &'p mut BTreeMap<NetProfile, NetSettings<'a>>,
     profile: NetProfile,
-) -> Result<&mut NetSettings, NetError> {
+) -> Result<&'p mut NetSettings<'a>, NetError> {
     profiles.get_mut(&profile).ok_or_else(|| {
         let err = format!("Unknown network profile {}", profile.0);
         NetError::failed(io::Error::new(io::ErrorKind::NotFound, err))
@@ -286,13 +306,13 @@ mod tests {
 
     use io_free::net::{Handle, connect::NetProfile};
 
-    use crate::{
-        net::std::{
+    use crate::net::{
+        std::{
             NetHostStd, NetStream,
             socket::{NetRawSocket, NetSocket, NetSocketWait},
             transport::NetTransport,
         },
-        tls::Tls,
+        view::NetView,
     };
 
     /// A plain stream of `host` to a loopback peer, and the peer's end.
@@ -316,7 +336,8 @@ mod tests {
     /// the bytes it read, and fails its next request.
     #[test]
     fn a_failed_restore_keeps_the_bytes_read() {
-        let mut host = NetHostStd::new(Tls::default());
+        let view = NetView::default();
+        let mut host = NetHostStd::new(&view);
         let mut peer = plain_pair(&mut host);
         peer.write_all(b"hello").unwrap();
 
@@ -387,18 +408,22 @@ mod tests {
             .unwrap();
 
         let socket = NetSocket::new(NetRawSocket::Tcp(socket));
-        let mut host = NetHostStd::new(Tls::default());
-        host.set_write_timeout(Some(Duration::from_millis(100)));
-        host.streams.push(NetStream {
-            handle: Handle(0),
-            transport: NetTransport::Rustls(socket, Box::new(session.into())),
-            host: "localhost".into(),
-            profile: NetProfile::default(),
-        });
-
+        let session = Box::new(session.into());
         let (done, reads) = mpsc::channel();
 
         thread::spawn(move || {
+            let view = NetView {
+                write_timeout: Some(Duration::from_millis(100)),
+                ..NetView::default()
+            };
+            let mut host = NetHostStd::new(&view);
+            host.streams.push(NetStream {
+                handle: Handle(0),
+                transport: NetTransport::Rustls(socket, session),
+                host: "localhost".into(),
+                profile: NetProfile::default(),
+            });
+
             let mut buf = [0u8; 8];
             let first = host.read(Handle(0), &mut buf, None);
             let next = host.read(Handle(0), &mut buf, None);
