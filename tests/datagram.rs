@@ -10,6 +10,7 @@
 use std::{
     io,
     net::{SocketAddr, TcpListener, UdpSocket},
+    sync::Arc,
     time::Duration,
 };
 
@@ -25,6 +26,15 @@ use io_free::{
     run::Run,
 };
 use io_free_hosts::net::{std::NetHostStd, view::NetView};
+
+/// The application's configuration: the view alone, shared.
+struct Config(Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
+}
 
 app! {
     net: io_free_hosts::net::std;
@@ -42,7 +52,7 @@ fn peer() -> UdpSocket {
 fn a_datagram_reaches_its_peer_whole() {
     let peer = peer();
     let view = NetView::default();
-    let mut host = NetHostStd::new(&view);
+    let mut host = NetHostStd::new(std::sync::Arc::new(view));
 
     let local: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let bound = host.bind(local).unwrap();
@@ -65,7 +75,7 @@ fn a_datagram_reaches_its_peer_whole() {
 fn a_closed_socket_sends_nothing() {
     let peer = peer();
     let view = NetView::default();
-    let mut host = NetHostStd::new(&view);
+    let mut host = NetHostStd::new(std::sync::Arc::new(view));
 
     let bound = host.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     host.close(bound.handle).unwrap();
@@ -78,7 +88,7 @@ fn a_closed_socket_sends_nothing() {
 #[test]
 fn datagram_sockets_and_streams_share_no_handle() {
     let view = NetView::default();
-    let mut host = NetHostStd::new(&view);
+    let mut host = NetHostStd::new(std::sync::Arc::new(view));
 
     let first = host.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let next = host.bind("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -99,7 +109,7 @@ async fn bind_send_wait<V: DatagramIo>(io: Io<V>, peer: SocketAddr) -> Result<()
 fn a_wait_is_refused_after_the_requests_answered() {
     let peer = peer();
     let view = NetView::default();
-    let mut app = App::new(&view);
+    let mut app = App::new(&Config(Arc::new(view)));
 
     let output = app.run(|io| bind_send_wait(io, peer.local_addr().unwrap()));
 
@@ -126,7 +136,7 @@ fn the_net_module_numbers_and_closes_sockets_and_streams_together() {
     let peer = peer();
     let peer_addr = peer.local_addr().unwrap();
     let view = NetView::default();
-    let mut app = App::new(&view);
+    let mut app = App::new(&Config(Arc::new(view)));
 
     let (stream, socket, after_close) = app
         .run(|io| async move {

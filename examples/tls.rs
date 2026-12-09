@@ -5,7 +5,7 @@
 //!
 //! Run with: `HOST=imap.example.org PORT=993 cargo run --example tls`
 
-use std::{env, error::Error};
+use std::{env, error::Error, sync::Arc};
 
 use io_free::{
     io::Io,
@@ -22,6 +22,16 @@ io_free::app! {
     env: io_free_hosts::env::std;
 }
 
+/// The application's configuration: the net view alone, shared with the
+/// net module.
+struct Config(Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
 
@@ -29,7 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "993".into()).parse()?;
 
     let view = NetView::default();
-    let mut app = App::new(&view);
+    let mut app = App::new(&Config(Arc::new(view)));
     let (greeting, bye) = app.run(|io| logout(io, host, port))?;
 
     print!("{greeting}{bye}");

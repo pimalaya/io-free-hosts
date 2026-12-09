@@ -19,9 +19,7 @@ mod socket;
 mod tls;
 mod transport;
 
-#[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-use std::sync::Arc;
-use std::{collections::BTreeMap, future::Future, io, time::Duration};
+use std::{collections::BTreeMap, future::Future, io, sync::Arc, time::Duration};
 
 use io_free::{
     app::{self, Serve},
@@ -62,33 +60,38 @@ use crate::{
 /// A socket operation interrupted by a signal, or not ready before its
 /// deadline, runs again.
 #[derive(Debug)]
-pub struct NetHostStd<'a> {
-    view: &'a NetView,
-    profiles: BTreeMap<NetProfile, NetSettings<'a>>,
-    accept: Option<NetAccept<'a>>,
+pub struct NetHostStd {
+    view: Arc<NetView>,
+    profiles: BTreeMap<NetProfile, NetSettings>,
+    accept: Option<NetAccept>,
     streams: Vec<NetStream>,
     datagrams: Vec<NetDatagram>,
     next: u32,
 }
 
-impl<'a> NetHostStd<'a> {
+impl NetHostStd {
     /// Creates a host holding the profiles, the deadlines and the server
-    /// certificate of `view`.
+    /// certificate of `view`, which it shares: it borrows nothing, so an
+    /// `App` holding it outlives the configuration it was built from.
     ///
     /// Under rustls the certificate files of a profile are read at its
     /// first handshake per ALPN list, then kept for the host's life.
-    pub fn new(view: &'a NetView) -> Self {
-        let profiles = view.profiles.iter().map(|(profile, settings)| {
-            let settings = NetSettings {
-                tls: &settings.tls,
-                #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-                rustls: BTreeMap::new(),
-            };
+    pub fn new(view: Arc<NetView>) -> Self {
+        let profiles: BTreeMap<_, _> = view
+            .profiles
+            .iter()
+            .map(|(profile, settings)| {
+                let settings = NetSettings {
+                    tls: settings.tls.clone(),
+                    #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
+                    rustls: BTreeMap::new(),
+                };
 
-            (*profile, settings)
-        });
+                (*profile, settings)
+            })
+            .collect();
 
-        let accept = view.tls_accept.as_ref().map(|tls| NetAccept {
+        let accept = view.tls_accept.clone().map(|tls| NetAccept {
             tls,
             #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
             rustls: BTreeMap::new(),
@@ -96,7 +99,7 @@ impl<'a> NetHostStd<'a> {
 
         Self {
             view,
-            profiles: profiles.collect(),
+            profiles,
             accept,
             streams: Vec::new(),
             datagrams: Vec::new(),
@@ -182,7 +185,7 @@ impl<'a> NetHostStd<'a> {
     /// The deadlines of the streams of `profile`: each its own, else the
     /// view's.
     fn deadlines(&self, profile: NetProfile) -> NetDeadlines {
-        let view = self.view;
+        let view = &*self.view;
         let own = view.profiles.get(&profile);
 
         NetDeadlines {
@@ -193,12 +196,13 @@ impl<'a> NetHostStd<'a> {
     }
 }
 
-/// Builds the host from the application's [`NetView`].
-impl<'a> app::Module<'a> for NetHostStd<'a> {
+/// Builds the host from the application's [`NetView`], shared: the
+/// configuration is `AsRef<Arc<NetView>>`.
+impl app::Module<'_> for NetHostStd {
     type Vocab = Net;
-    type View = &'a NetView;
+    type View = Arc<NetView>;
 
-    fn new(view: &'a NetView) -> Self {
+    fn new(view: Arc<NetView>) -> Self {
         Self::new(view)
     }
 }
@@ -206,7 +210,7 @@ impl<'a> app::Module<'a> for NetHostStd<'a> {
 /// Serves io-free's network group, streams and datagram sockets in one
 /// handle table: each `NetConnect` through [`net_connect`] run as the front,
 /// the rest plainly; a handle's read buffer goes with its close.
-impl<'a, V> Serve<Net, V> for NetHostStd<'a>
+impl<V> Serve<Net, V> for NetHostStd
 where
     V: NetIo + NetOpenIo + DatagramIo + Yields<NetTlsAccept> + Yields<EnvGet>,
 {
@@ -278,12 +282,15 @@ where
         &self,
         io: Io<V>,
         ask: NetYield,
-    ) -> Result<impl Future<Output = <V as Vocab>::Output<'static>> + use<'a, V>, NetYield> {
+    ) -> Result<impl Future<Output = <V as Vocab>::Output<'static>> + use<V>, NetYield> {
         match ask {
             NetYield::Connect(to) => {
-                let view = self.view;
-                let connect = net_connect(io, view, to);
-                Ok(async move { <V as Yields<NetConnect>>::reply(connect.await) })
+                let view = Arc::clone(&self.view);
+
+                Ok(async move {
+                    let connect = net_connect(io, &view, to).await;
+                    <V as Yields<NetConnect>>::reply(connect)
+                })
             }
             ask => Err(ask),
         }
@@ -291,7 +298,7 @@ where
 }
 
 /// The module `app!` reads.
-pub type Module<'a> = NetHostStd<'a>;
+pub type Module<'a> = NetHostStd;
 
 /// Its slot.
 pub type Slot = slot::Net;
@@ -299,7 +306,7 @@ pub type Slot = slot::Net;
 /// The settings of one profile, with the rustls configurations built for
 /// it, one per ALPN list.
 #[derive(Debug)]
-struct NetSettings<'a> {
+struct NetSettings {
     #[cfg_attr(
         not(any(
             feature = "rustls-aws",
@@ -308,7 +315,7 @@ struct NetSettings<'a> {
         )),
         expect(dead_code)
     )]
-    tls: &'a Tls,
+    tls: Tls,
     #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
     rustls: BTreeMap<Vec<String>, Arc<rustls::ClientConfig>>,
 }
@@ -332,10 +339,10 @@ struct NetStream {
 }
 
 /// The settings of `profile`, an unknown one failing.
-fn settings<'p, 'a>(
-    profiles: &'p mut BTreeMap<NetProfile, NetSettings<'a>>,
+fn settings(
+    profiles: &mut BTreeMap<NetProfile, NetSettings>,
     profile: NetProfile,
-) -> Result<&'p mut NetSettings<'a>, NetError> {
+) -> Result<&mut NetSettings, NetError> {
     profiles.get_mut(&profile).ok_or_else(|| {
         let err = format!("Unknown network profile {}", profile.0);
         NetError::failed(io::Error::new(io::ErrorKind::NotFound, err))
@@ -382,7 +389,7 @@ mod tests {
     #[test]
     fn a_failed_restore_keeps_the_bytes_read() {
         let view = NetView::default();
-        let mut host = NetHostStd::new(&view);
+        let mut host = NetHostStd::new(std::sync::Arc::new(view));
         let mut peer = plain_pair(&mut host);
         peer.write_all(b"hello").unwrap();
 
@@ -461,7 +468,7 @@ mod tests {
                 write_timeout: Some(Duration::from_millis(100)),
                 ..NetView::default()
             };
-            let mut host = NetHostStd::new(&view);
+            let mut host = NetHostStd::new(std::sync::Arc::new(view));
             host.streams.push(NetStream {
                 handle: Handle(0),
                 transport: NetTransport::Rustls(socket, session),

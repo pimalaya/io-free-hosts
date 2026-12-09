@@ -3,12 +3,12 @@
 //! [`EnvHostStd`], the blocking env module of an application's catalogue,
 //! reading the process's environment.
 
-use std::env;
+use std::env::{self, VarError};
 
 use io_free::{
     app::{self, Serve},
     buffer::HostBuffers,
-    env::EnvGet,
+    env::{EnvGet, EnvGetError},
     pump::Answer,
     slot,
     vocab::Yields,
@@ -20,10 +20,16 @@ use log::trace;
 pub struct EnvHostStd;
 
 impl EnvHostStd {
-    /// The value of `name`, `None` when unset or not valid Unicode.
-    pub fn get(&self, name: &str) -> Option<String> {
+    /// The value of `name`, `None` when unset, failing when it is not valid
+    /// Unicode.
+    pub fn get(&self, name: &str) -> Result<Option<String>, EnvGetError> {
         trace!("read environment variable {name}");
-        env::var(name).ok()
+
+        match env::var(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(VarError::NotPresent) => Ok(None),
+            Err(VarError::NotUnicode(_)) => Err(EnvGetError::NotUnicode),
+        }
     }
 }
 

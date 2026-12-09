@@ -20,7 +20,7 @@ use crate::{
     tls::TlsAccept,
 };
 
-impl NetHostStd<'_> {
+impl NetHostStd {
     /// Secures a plain TCP stream in place as the client, with the TLS of
     /// its profile, verifying the certificate against `host`.
     ///
@@ -94,7 +94,7 @@ impl NetHostStd<'_> {
 }
 
 #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-impl NetSettings<'_> {
+impl NetSettings {
     /// The rustls configuration offering `alpn`, built once then shared.
     pub(super) fn rustls_config(
         &mut self,
@@ -104,7 +104,7 @@ impl NetSettings<'_> {
             return Ok(config.clone());
         }
 
-        let config = crate::tls::rustls::client_config(self.tls, &alpn);
+        let config = crate::tls::rustls::client_config(&self.tls, &alpn);
         let config = Arc::new(config.map_err(NetError::failed)?);
         self.rustls.insert(alpn, config.clone());
 
@@ -115,7 +115,7 @@ impl NetSettings<'_> {
 /// The certificate presented when accepting TLS, with the rustls
 /// configurations built for it, one per ALPN list.
 #[derive(Debug)]
-pub(super) struct NetAccept<'a> {
+pub(super) struct NetAccept {
     #[cfg_attr(
         not(any(
             feature = "rustls-aws",
@@ -124,20 +124,20 @@ pub(super) struct NetAccept<'a> {
         )),
         expect(dead_code)
     )]
-    pub(super) tls: &'a TlsAccept,
+    pub(super) tls: TlsAccept,
     #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
     pub(super) rustls: BTreeMap<Vec<String>, Arc<rustls::ServerConfig>>,
 }
 
 #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-impl NetAccept<'_> {
+impl NetAccept {
     /// The rustls configuration accepting `alpn`, built once then shared.
     fn rustls_config(&mut self, alpn: &[String]) -> Result<Arc<rustls::ServerConfig>, NetError> {
         if let Some(config) = self.rustls.get(alpn) {
             return Ok(config.clone());
         }
 
-        let config = crate::tls::rustls::server_config(self.tls, alpn);
+        let config = crate::tls::rustls::server_config(&self.tls, alpn);
         let config = Arc::new(config.map_err(NetError::failed)?);
         self.rustls.insert(alpn.to_vec(), config.clone());
 
@@ -155,7 +155,7 @@ impl NetAccept<'_> {
     feature = "native-tls"
 ))]
 pub(super) fn secure(
-    settings: &mut NetSettings<'_>,
+    settings: &mut NetSettings,
     socket: NetSocket,
     host: &str,
     alpn: Vec<String>,
@@ -185,7 +185,7 @@ pub(super) fn secure(
         #[cfg(feature = "native-tls")]
         TlsProvider::NativeTls => {
             let alpn: Vec<&str> = alpn.iter().map(String::as_str).collect();
-            let connector = tls::native_tls::connector_builder(settings.tls)
+            let connector = tls::native_tls::connector_builder(&settings.tls)
                 .map_err(NetError::failed)?
                 .request_alpns(&alpn)
                 .build()
@@ -207,7 +207,7 @@ pub(super) fn secure(
 #[cfg(not(feature = "rustls-ring"))]
 #[cfg(not(feature = "native-tls"))]
 pub(super) fn secure(
-    _: &mut NetSettings<'_>,
+    _: &mut NetSettings,
     _: NetSocket,
     _: &str,
     _: Vec<String>,
@@ -224,7 +224,7 @@ pub(super) fn secure(
     feature = "native-tls"
 ))]
 fn accept_tls(
-    accept: &mut NetAccept<'_>,
+    accept: &mut NetAccept,
     socket: NetSocket,
     alpn: Vec<String>,
     timeout: Option<Duration>,
@@ -251,7 +251,7 @@ fn accept_tls(
 
         #[cfg(feature = "native-tls")]
         TlsProvider::NativeTls => {
-            let acceptor = tls::native_tls::acceptor(accept.tls, &alpn);
+            let acceptor = tls::native_tls::acceptor(&accept.tls, &alpn);
             let acceptor = acceptor.map_err(NetError::failed)?;
             let session = acceptor.accept(socket);
             let session = session.map_err(|err| native_tls_failed(err, timeout))?;
@@ -270,7 +270,7 @@ fn accept_tls(
 #[cfg(not(feature = "rustls-ring"))]
 #[cfg(not(feature = "native-tls"))]
 fn accept_tls(
-    _: &mut NetAccept<'_>,
+    _: &mut NetAccept,
     _: NetSocket,
     _: Vec<String>,
     _: Option<Duration>,
@@ -386,8 +386,8 @@ mod tests {
     #[test]
     fn the_handshakes_of_a_profile_share_one_rustls_configuration() {
         let profile = NetProfile::default();
-        let view = NetView::default();
-        let mut host = NetHostStd::new(&view);
+        let view = Arc::new(NetView::default());
+        let mut host = NetHostStd::new(view.clone());
 
         let settings_of = |host: &mut NetHostStd, alpn: &str| {
             let settings = settings(&mut host.profiles, profile).unwrap();
@@ -401,7 +401,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &other));
         assert_eq!(other.alpn_protocols, [b"smtp".to_vec()]);
 
-        let mut host = NetHostStd::new(&view);
+        let mut host = NetHostStd::new(view.clone());
         let reset = settings_of(&mut host, "imap");
         assert!(!Arc::ptr_eq(&first, &reset));
     }

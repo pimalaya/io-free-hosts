@@ -26,7 +26,7 @@ use crate::net::std::{
     transport::NetTransport,
 };
 
-impl NetHostStd<'_> {
+impl NetHostStd {
     /// Opens a stream with the settings of `profile`, running the TLS
     /// handshake for a TLS endpoint.
     ///

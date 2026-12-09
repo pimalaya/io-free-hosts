@@ -12,7 +12,7 @@
 
 #![cfg(all(feature = "std", feature = "net"))]
 
-use std::{collections::BTreeMap, error::Error, time::Duration};
+use std::{collections::BTreeMap, error::Error, sync::Arc, time::Duration};
 
 use io_free::{
     io::Io,
@@ -56,7 +56,7 @@ mod env_map {
 
     impl<V: Yields<EnvGet>> Serve<EnvGet, V> for EnvMap<'_> {
         fn serve<B: HostBuffers>(&mut self, name: String, answer: Answer<'_, V, B>) {
-            answer.reply(V::reply(self.0.env.get(name.as_str()).cloned()));
+            answer.reply(V::reply(Ok(self.0.env.get(name.as_str()).cloned())));
         }
     }
 
@@ -81,12 +81,12 @@ const BANNER: &str = "io-free-hosts-tunnel-ok";
 
 /// The application's configuration.
 pub struct Config {
-    net: NetView,
+    net: Arc<NetView>,
     env: BTreeMap<&'static str, String>,
 }
 
-impl AsRef<NetView> for Config {
-    fn as_ref(&self) -> &NetView {
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
         &self.net
     }
 }
@@ -116,7 +116,7 @@ fn config(proxy: NetProxy, env: &[(&'static str, &str)]) -> Config {
     let env = env.iter().map(|(key, value)| (*key, value.to_string()));
 
     Config {
-        net,
+        net: Arc::new(net),
         env: env.collect(),
     }
 }

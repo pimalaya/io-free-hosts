@@ -49,7 +49,10 @@ impl Default for NetView {
     }
 }
 
-/// A configuration that is the view alone builds an `App` itself.
+/// A configuration that is the view alone lends it to a module borrowing
+/// it. `net::std` shares it instead: its configuration is
+/// `AsRef<Arc<NetView>>`, which Rust lets no crate implement for an `Arc`
+/// itself.
 impl AsRef<NetView> for NetView {
     fn as_ref(&self) -> &NetView {
         self

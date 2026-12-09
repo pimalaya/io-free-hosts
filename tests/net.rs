@@ -18,6 +18,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The application's configuration: the net view alone, shared with the
+/// net module.
+struct Config(Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
+}
+
 use io_free::net::{
     Handle, NetError,
     connect::{NetEndpoint, NetProfile},
@@ -167,13 +177,13 @@ fn pki_tls(pki: &Pki, provider: TlsProvider) -> Tls {
 }
 
 /// A host trusting the CA of `pki` through `provider`.
-fn host(pki: &Pki, provider: TlsProvider) -> NetHostStd<'static> {
+fn host(pki: &Pki, provider: TlsProvider) -> NetHostStd {
     host_of(tls_view(pki_tls(pki, provider)))
 }
 
-/// A host built from `view`, kept for the test's life.
-fn host_of(view: NetView) -> NetHostStd<'static> {
-    NetHostStd::new(Box::leak(Box::new(view)))
+/// A host built from `view`.
+fn host_of(view: NetView) -> NetHostStd {
+    NetHostStd::new(Arc::new(view))
 }
 
 /// A view whose profile 0 secures its streams with `tls`.
@@ -343,7 +353,7 @@ fn an_unknown_handle_is_refused() {
 
 /// A host whose profile 0 trusts the system roots alone and whose profile
 /// 1 trusts the run's CA.
-fn two_profiles(pki: &Pki) -> NetHostStd<'static> {
+fn two_profiles(pki: &Pki) -> NetHostStd {
     let system = Tls {
         provider: Some(TlsProvider::Rustls),
         ..Default::default()
@@ -527,7 +537,7 @@ fn a_zero_timeout_read_of_an_idle_tls_stream_times_out_at_once() {
 }
 
 /// A host whose connects and writes take [`NET_DEADLINE`] at most.
-fn bounded(tls: Tls) -> NetHostStd<'static> {
+fn bounded(tls: Tls) -> NetHostStd {
     host_of(NetView {
         connect_timeout: Some(NET_DEADLINE),
         write_timeout: Some(NET_DEADLINE),
@@ -1039,7 +1049,7 @@ fn a_server_coroutine_accepts_tls_through_the_net_module() {
     };
 
     let server = thread::spawn(move || {
-        let mut app = App::new(&view);
+        let mut app = App::new(&Config(Arc::new(view)));
         let (tcp, _) = listener.accept().unwrap();
         let handle = app.modules.net.attach(tcp).unwrap();
         app.run(|io| echo(io, handle))

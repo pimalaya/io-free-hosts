@@ -116,7 +116,7 @@ fn serve(pki: &Pki) -> (u16, thread::JoinHandle<Result<(), String>>) {
 
 /// A host trusting the CA, presenting the client certificate when
 /// `client`, and the handle of its TLS stream to the server on `port`.
-fn connect(pki: &Pki, client: bool, port: u16) -> (NetHostStd<'static>, Handle) {
+fn connect(pki: &Pki, client: bool, port: u16) -> (NetHostStd, Handle) {
     let tls = Tls {
         provider: Some(TlsProvider::Rustls),
         server: Some(TlsServer {
@@ -138,7 +138,7 @@ fn connect(pki: &Pki, client: bool, port: u16) -> (NetHostStd<'static>, Handle) 
         },
     );
 
-    let mut host = NetHostStd::new(Box::leak(Box::new(view)));
+    let mut host = NetHostStd::new(std::sync::Arc::new(view));
     let endpoint = NetEndpoint::Tls {
         host: "localhost".into(),
         port,

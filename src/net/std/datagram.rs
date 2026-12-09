@@ -14,7 +14,7 @@ use log::{debug, trace};
 
 use crate::net::std::NetHostStd;
 
-impl NetHostStd<'_> {
+impl NetHostStd {
     /// Binds a UDP socket on `local`, giving its handle and the address
     /// bound (the port the system picked for port 0).
     pub fn bind(&mut self, local: SocketAddr) -> Result<NetBindData, NetError> {

@@ -9,6 +9,8 @@
 //! held here and every request reaching it goes through its descriptor.
 
 use std::{
+    borrow::Cow,
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
@@ -26,7 +28,7 @@ use io_free::{
             FsFileSync, FsFileTruncate, FsFileWrite, FsFileWriteMode, FsFileWriteParams,
             FsFileWriteRange, FsFileWriteRangeParams,
         },
-        path::{FsKind, FsMeta, FsPathCanonicalize, FsPathMeta, FsPathPair, FsPathRename},
+        path::{FsKind, FsMeta, FsPath, FsPathCanonicalize, FsPathMeta, FsPathPair, FsPathRename},
     },
     pump::Answer,
     slot,
@@ -359,7 +361,9 @@ impl FsHostStd {
 
     /// The file at `path`: the held one it leads to, or one opened with
     /// `options`.
-    fn open(&self, path: &str, options: &OpenOptions) -> Result<FsFile<'_>, FsError> {
+    fn open(&self, path: impl AsRef<Path>, options: &OpenOptions) -> Result<FsFile<'_>, FsError> {
+        let path = path.as_ref();
+
         match self.held(path)? {
             Some(file) => Ok(FsFile::Held(file)),
             None => options.open(path).map(FsFile::Own).map_err(fs_error),
@@ -368,7 +372,7 @@ impl FsHostStd {
 
     /// The held file a request on `path` goes through, as
     /// [`Self::held_position`] finds it.
-    fn held(&self, path: &str) -> Result<Option<&File>, FsError> {
+    fn held(&self, path: impl AsRef<Path>) -> Result<Option<&File>, FsError> {
         let i = self.held_position(path)?;
         Ok(i.map(|i| &self.held[i].file))
     }
@@ -378,14 +382,16 @@ impl FsHostStd {
     ///
     /// A held path no longer leading to its file fails as
     /// [`FsError::Replaced`].
-    fn held_position(&self, path: &str) -> Result<Option<usize>, FsError> {
+    fn held_position(&self, path: impl AsRef<Path>) -> Result<Option<usize>, FsError> {
+        let path = path.as_ref();
+
         if self.held.is_empty() {
             return Ok(None);
         }
 
         let id = FsId::of_path(path).ok();
         let same = |held: &FsHeld| id.as_ref() == Some(&held.id);
-        let named = |held: &FsHeld| held.path == path;
+        let named = |held: &FsHeld| OsStr::new(&held.path) == path.as_os_str();
 
         if !self.held.iter().any(named) {
             return Ok(self.held.iter().position(same));
@@ -451,7 +457,8 @@ impl<V: FsIo> Serve<Fs, V> for FsHostStd {
             FsYield::FileRead(path) => {
                 trace!("read file {path}");
 
-                let file = self.open(&path, OpenOptions::new().read(true));
+                let file = fs_path_to_std(&path)
+                    .and_then(|path| self.open(path, OpenOptions::new().read(true)));
                 let reply = file.and_then(|file| {
                     let mut file = file.get();
                     let mut bytes = Vec::new();
@@ -518,8 +525,13 @@ impl<V: FsIo> Serve<Fs, V> for FsHostStd {
             }
             FsYield::PathMeta(path) => {
                 trace!("stat {path}");
-                let reply = fs::metadata(&path).map(|meta| fs_meta(&meta));
-                answer.reply(<V as Yields<FsPathMeta>>::reply(reply.map_err(fs_error)));
+
+                let reply = fs_path_to_std(&path).and_then(|path| {
+                    let meta = fs::metadata(path).map_err(fs_error)?;
+                    Ok(fs_meta(&meta))
+                });
+
+                answer.reply(<V as Yields<FsPathMeta>>::reply(reply));
             }
             FsYield::PathCanonicalize(path) => {
                 let reply = self.path_canonicalize(&path);
@@ -683,6 +695,138 @@ fn fs_error(err: io::Error) -> FsError {
     }
 }
 
+/// The [`FsPath`] spelling `path` exactly: its bytes on Unix, its WTF-8 on
+/// Windows. An application hands a path given on its command line this
+/// way, never through lossy text.
+#[cfg(unix)]
+pub fn fs_path_from_std(path: &Path) -> FsPath {
+    use std::os::unix::ffi::OsStrExt;
+
+    FsPath(path.as_os_str().as_bytes().to_vec())
+}
+
+/// The [`FsPath`] spelling `path` exactly: its bytes on Unix, its WTF-8 on
+/// Windows. An application hands a path given on its command line this
+/// way, never through lossy text.
+#[cfg(windows)]
+pub fn fs_path_from_std(path: &Path) -> FsPath {
+    use std::os::windows::ffi::OsStrExt;
+
+    FsPath(wtf8_encode(path.as_os_str().encode_wide()))
+}
+
+/// The [`FsPath`] spelling `path`, as text on a platform whose paths are.
+#[cfg(not(any(unix, windows)))]
+pub fn fs_path_from_std(path: &Path) -> FsPath {
+    FsPath::from(path.to_string_lossy().into_owned())
+}
+
+/// The path `path` spells on this platform, as [`fs_path_from_std`] gives
+/// it.
+#[cfg(unix)]
+pub fn fs_path_to_std(path: &FsPath) -> Result<Cow<'_, Path>, FsError> {
+    use std::os::unix::ffi::OsStrExt;
+
+    Ok(Cow::Borrowed(Path::new(OsStr::from_bytes(&path.0))))
+}
+
+/// The path `path` spells on this platform, as [`fs_path_from_std`] gives
+/// it: bytes that are not WTF-8 fail.
+#[cfg(windows)]
+pub fn fs_path_to_std(path: &FsPath) -> Result<Cow<'_, Path>, FsError> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+
+    if let Some(text) = path.to_str() {
+        return Ok(Cow::Borrowed(Path::new(text)));
+    }
+
+    match wtf8_decode(&path.0) {
+        Some(wide) => Ok(Cow::Owned(PathBuf::from(OsString::from_wide(&wide)))),
+        None => Err(fs_path_invalid()),
+    }
+}
+
+/// The path `path` spells on this platform: text only.
+#[cfg(not(any(unix, windows)))]
+pub fn fs_path_to_std(path: &FsPath) -> Result<Cow<'_, Path>, FsError> {
+    match path.to_str() {
+        Some(text) => Ok(Cow::Borrowed(Path::new(text))),
+        None => Err(fs_path_invalid()),
+    }
+}
+
+/// The failure of a path this platform cannot spell.
+#[cfg(not(unix))]
+fn fs_path_invalid() -> FsError {
+    let err = "Path is not valid on this platform";
+    FsError::failed(io::Error::new(io::ErrorKind::InvalidInput, err))
+}
+
+/// The WTF-8 of UTF-16 `units`: UTF-8, a lone surrogate written as the
+/// three bytes of its code point.
+#[cfg(any(windows, test))]
+fn wtf8_encode(units: impl Iterator<Item = u16>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+
+    for unit in char::decode_utf16(units) {
+        match unit {
+            Ok(c) => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            Err(err) => {
+                let unit = err.unpaired_surrogate();
+                bytes.push(0xE0 | (unit >> 12) as u8);
+                bytes.push(0x80 | ((unit >> 6) & 0x3F) as u8);
+                bytes.push(0x80 | (unit & 0x3F) as u8);
+            }
+        }
+    }
+
+    bytes
+}
+
+/// The UTF-16 units of WTF-8 `bytes`, `None` when they are not WTF-8.
+#[cfg(any(windows, test))]
+fn wtf8_decode(bytes: &[u8]) -> Option<Vec<u16>> {
+    let mut wide = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+
+    while let Some((&lead, tail)) = rest.split_first() {
+        let (len, init, min) = match lead {
+            0x00..=0x7F => (1, u32::from(lead), 0),
+            0xC2..=0xDF => (2, u32::from(lead & 0x1F), 0x80),
+            0xE0..=0xEF => (3, u32::from(lead & 0x0F), 0x800),
+            0xF0..=0xF4 => (4, u32::from(lead & 0x07), 0x10000),
+            _ => return None,
+        };
+
+        let continuation = tail.get(..len - 1)?;
+        let mut point = init;
+
+        for &byte in continuation {
+            if byte & 0xC0 != 0x80 {
+                return None;
+            }
+
+            point = (point << 6) | u32::from(byte & 0x3F);
+        }
+
+        if point < min || point > 0x10FFFF {
+            return None;
+        }
+
+        match point.checked_sub(0x10000) {
+            Some(above) => {
+                wide.push(0xD800 | (above >> 10) as u16);
+                wide.push(0xDC00 | (above & 0x3FF) as u16);
+            }
+            None => wide.push(point as u16),
+        }
+
+        rest = &tail[len - 1..];
+    }
+
+    Some(wide)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::{fs, os::unix::fs::symlink};
@@ -716,5 +860,35 @@ mod tests {
 
         assert_eq!(entry_kind(&entries[0]), (FsKind::Missing, true));
         assert_eq!(entry_kind(&entries[1]), (FsKind::Missing, false));
+    }
+}
+
+#[cfg(test)]
+mod wtf8 {
+    use crate::fs::std::{wtf8_decode, wtf8_encode};
+
+    /// A lone surrogate survives the trip through WTF-8, a pair stays a
+    /// pair, and bytes that are not WTF-8 decode to nothing.
+    #[test]
+    fn utf16_units_round_trip_through_wtf8() {
+        let units = [0x61, 0xD800, 0x62, 0xD83D, 0xDE00, 0xDC00];
+        let bytes = wtf8_encode(units.into_iter());
+
+        assert_eq!(
+            bytes,
+            b"a\xED\xA0\x80b\xF0\x9F\x98\x80\xED\xB0\x80".to_vec()
+        );
+        assert_eq!(wtf8_decode(&bytes), Some(units.to_vec()));
+        assert_eq!(wtf8_decode("é/x".as_bytes()), Some(vec![0xE9, 0x2F, 0x78]));
+
+        for invalid in [
+            &b"\xFF"[..],
+            b"\xC0\x80",
+            b"\xE0\x80\x80",
+            b"\xED\xA0",
+            b"\xF4\x90\x80\x80",
+        ] {
+            assert_eq!(wtf8_decode(invalid), None, "{invalid:?}");
+        }
     }
 }

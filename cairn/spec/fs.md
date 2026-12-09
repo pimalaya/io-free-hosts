@@ -69,3 +69,12 @@ Under the `fs` and `std` features, `FsHostStd` SHALL answer every request of io-
 - GIVEN an `App` holding `fs::std`
 - WHEN the application holds a file through `app.modules.fs` and a coroutine run on the `App` writes it
 - THEN the write goes through the held descriptor
+
+### Requirement: Exact paths
+
+`FsHostStd` SHALL answer `FsFileRead` and `FsPathMeta`, whose path is an io-free `FsPath`, at the exact path it spells on the platform: its bytes on Unix, its WTF-8 decoded to UTF-16 on Windows (bytes that are not WTF-8 failing with `Failed` of kind `InvalidInput`), text elsewhere. `fs::std::fs_path_from_std` SHALL give the `FsPath` spelling a std `Path` exactly, its bytes on Unix and its WTF-8 on Windows, so an application hands a path given on its command line without lossy text; `fs::std::fs_path_to_std` SHALL give the `Path` back. A held file SHALL be found by such a path as by a text one, the path it was held at compared byte for byte.
+
+#### Scenario: A configuration file whose name is not UTF-8
+- GIVEN a file whose name holds the byte `0xFF`, its path handed as `fs_path_from_std` gives it
+- WHEN a coroutine stats and reads it
+- THEN it gets the file's metadata and bytes, while the path's lossy text names no file

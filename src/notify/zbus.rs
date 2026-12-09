@@ -40,7 +40,8 @@ pub struct NotifyZbus {
 
 impl NotifyZbus {
     /// Shows a notification of `summary` over `body`, named after the
-    /// running program, blocking.
+    /// running program, asking the sound it names (the `sound-name` hint),
+    /// blocking.
     pub fn send(&mut self, params: NotifySendParams) -> Result<(), NotifySendError> {
         debug!("send desktop notification");
         trace!("summary: {}", params.summary);
@@ -60,7 +61,7 @@ impl NotifyZbus {
         };
 
         let app = app_name();
-        let hints = HashMap::<&str, Value>::new();
+        let hints = notify_hints(&params);
         let body = notify_body(&app, &params, &hints);
 
         let sent = connection.call_method(
@@ -95,7 +96,7 @@ impl NotifyZbus {
         };
 
         let app = app_name();
-        let hints = HashMap::<&str, Value>::new();
+        let hints = notify_hints(&params);
         let body = notify_body(&app, &params, &hints);
 
         let sent = connection
@@ -143,8 +144,8 @@ pub type Module<'a> = NotifyZbus;
 /// Its slot.
 pub type Slot = slot::Notify;
 
-/// The arguments of `Notify`: no icon, action or hint, the service's own
-/// expiry.
+/// The arguments of `Notify`: no icon nor action, the hints of
+/// [`notify_hints`], the service's own expiry.
 type NotifyBody<'b> = (
     &'b str,
     u32,
@@ -204,4 +205,40 @@ fn app_name() -> String {
     let name = exe.as_deref().and_then(|exe| exe.file_stem());
     name.map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// The hints of `Notify` for `params`: `sound-name` when it names a sound.
+fn notify_hints(params: &NotifySendParams) -> HashMap<&str, Value<'_>> {
+    let mut hints = HashMap::new();
+
+    if let Some(sound) = &params.sound_name {
+        hints.insert("sound-name", Value::from(sound.as_str()));
+    }
+
+    hints
+}
+
+#[cfg(test)]
+mod tests {
+    use io_free::notify::NotifySendParams;
+    use zbus::zvariant::Value;
+
+    use crate::notify::zbus::notify_hints;
+
+    #[test]
+    fn a_sound_name_is_the_sound_name_hint() {
+        let mut params = NotifySendParams {
+            summary: String::from("Alarm"),
+            body: String::from("Standup"),
+            sound_name: None,
+        };
+
+        assert!(notify_hints(&params).is_empty());
+
+        params.sound_name = Some(String::from("alarm-clock-elapsed"));
+        let hints = notify_hints(&params);
+
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints["sound-name"], Value::from("alarm-clock-elapsed"));
+    }
 }

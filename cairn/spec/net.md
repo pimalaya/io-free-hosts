@@ -10,12 +10,17 @@ The blocking net module of an application's catalogue, under the `net` and `std`
 
 ### Requirement: The net module of a catalogue
 
-`net::std` SHALL export `Module<'a>`, naming `NetHostStd<'a>`, and `Slot`, naming io-free's `slot::Net`, so an application names it in its `app!` as `net: io_free_hosts::net::std;`. `NetHostStd` SHALL be built from a `NetView` only (`NetHostStd::new(&view)`, or `Module::new` from the application's configuration through `AsRef<NetView>`), its profiles, deadlines and server certificate read from it for the host's life: no constructor argument and no setter SHALL be left for an application to pass, since a forgotten proxy would connect directly and silently. `NetView` SHALL implement `AsRef<NetView>`, so a configuration that is the view alone builds an `App`. The module's `Serve<Net, V>` SHALL ask the catalogue's vocabulary for every request of io-free's `Net` group and `EnvGet`: a catalogue naming it names an env module too.
+`net::std` SHALL export `Module<'a>`, naming `NetHostStd`, and `Slot`, naming io-free's `slot::Net`, so an application names it in its `app!` as `net: io_free_hosts::net::std;`. `NetHostStd` SHALL be built from a `NetView` only, which it shares (`NetHostStd::new(Arc<NetView>)`, or `Module::new` from the application's configuration through `AsRef<Arc<NetView>>`), its profiles, deadlines and server certificate read from it for the host's life: no constructor argument and no setter SHALL be left for an application to pass, since a forgotten proxy would connect directly and silently. `NetHostStd` SHALL borrow nothing, so an `App` holding it outlives the configuration it was built from and an application keeps it beside a long-lived session without leaking its view. `NetView` SHALL keep implementing `AsRef<NetView>` for modules borrowing it; no crate can implement `AsRef<Arc<NetView>>` for an `Arc`, so a configuration that is the view alone is a newtype of the application's. The module's `Serve<Net, V>` SHALL ask the catalogue's vocabulary for every request of io-free's `Net` group and `EnvGet`: a catalogue naming it names an env module too.
 
 #### Scenario: A configuration projecting its network settings
-- GIVEN an application whose configuration implements `AsRef<NetView>`
+- GIVEN an application whose configuration implements `AsRef<Arc<NetView>>`
 - WHEN it builds its `App` holding `net::std` and `env::std`
 - THEN a library's session runs on it with the TLS, the proxy and the deadlines of that view, and nothing else to set
+
+#### Scenario: An App outliving its configuration
+- GIVEN an `App` holding `net::std`, built from a configuration dropped right after
+- WHEN a session connects on it
+- THEN it connects with that configuration's view, which no application leaked
 
 ### Requirement: A connection decided by the front
 

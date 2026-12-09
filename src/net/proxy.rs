@@ -9,7 +9,13 @@
 //! A proxy URL shows only its scheme, host and port: its credentials never
 //! reach an error or a log.
 
-use std::{error::Error, fmt, net::IpAddr, str, sync::Arc};
+use std::{
+    error::Error,
+    fmt,
+    net::{IpAddr, Ipv6Addr},
+    str,
+    sync::Arc,
+};
 
 use io_http::{rfc7617::basic::HttpAuthBasicError, rfc9112::connect::Http11ConnectError};
 use io_socks::{
@@ -50,6 +56,8 @@ pub enum NetProxyError {
     },
     /// The proxy URL's HTTP username holds a colon.
     UrlHttpUser(String),
+    /// An environment variable's value is not UTF-8.
+    NotUtf8,
     /// An environment variable set does not name a proxy.
     Var {
         /// The variable, as spelled.
@@ -111,6 +119,7 @@ impl fmt::Display for NetProxyError {
                 "Proxy url {location} has a username holding a colon, which Basic \
                  authentication cannot carry"
             ),
+            Self::NotUtf8 => f.write_str("Value is not UTF-8"),
             Self::Var { name, .. } => write!(f, "Invalid {name}"),
             Self::Socks5Target(_) => f.write_str("Invalid SOCKS5 target"),
             Self::Socks5Credentials(_) => f.write_str("Invalid SOCKS5 credentials"),
@@ -154,10 +163,9 @@ pub enum NetProxy {
     /// HTTP Basic.
     Http(NetProxyServer),
     /// The proxy the environment names, read at each connection: `no_proxy`
-    /// and `NO_PROXY` first ([`net_proxy_bypass`]), then for an HTTPS
-    /// target `https_proxy` and `HTTPS_PROXY`, then `all_proxy` and
-    /// `ALL_PROXY`, the first set the only one read, a direct connection
-    /// when none is.
+    /// then `NO_PROXY` first ([`net_proxy_bypass`]), then `all_proxy`,
+    /// `ALL_PROXY`, `https_proxy` and `HTTPS_PROXY` for every target, the
+    /// first set the only one read, a direct connection when none is.
     #[default]
     System,
 }
@@ -297,22 +305,24 @@ pub struct NetProxyCredentials {
 
 /// Whether a connection to `host` bypasses the environment's proxy.
 ///
-/// Loopback targets always do. Beyond them, an entry of `no_proxy`, a comma
-/// separated list, bypasses `host` when it matches it exactly or as a
-/// domain suffix, case aside, and `*` bypasses every host.
+/// An IPv6 literal is taken without its brackets. Loopback targets always
+/// bypass: `localhost`, a name under `.localhost`, `127.0.0.1` and `::1`,
+/// as spelled. Beyond them, an entry of `no_proxy`, a comma separated
+/// list, bypasses `host` when it matches it exactly or as a domain suffix,
+/// case and surrounding dots aside, and `*` bypasses every host.
 pub fn net_proxy_bypass(host: &str, no_proxy: Option<&str>) -> bool {
-    let host = host.trim();
-    let host = host
+    let literal = host
         .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host);
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+        .and_then(|host| host.strip_suffix(']'));
 
-    if host == "localhost" || host.ends_with(".localhost") {
-        return true;
-    }
+    let host = match literal {
+        Some(ip) if ip.parse::<Ipv6Addr>().is_ok() => ip,
+        _ => host,
+    };
 
-    if host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+
+    if host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1" || host == "::1" {
         return true;
     }
 
@@ -513,22 +523,33 @@ mod tests {
             chain(&err),
             "Invalid all_proxy: Unsupported proxy scheme `sock5` in sock5://proxy.corp"
         );
+
+        let err = NetProxyError::Var {
+            name: "all_proxy",
+            source: Box::new(NetProxyError::NotUtf8),
+        };
+
+        assert_eq!(chain(&err), "Invalid all_proxy: Value is not UTF-8");
     }
 
+    /// Loopback is the names and the two literals the environment's proxy
+    /// always skipped, as spelled: the rest of 127/8 goes through it.
     #[test]
     fn loopback_targets_always_bypass() {
         for host in [
             "localhost",
+            "LOCALHOST.",
             "dev.localhost",
             "127.0.0.1",
-            "127.1.2.3",
             "::1",
+            "[::1]",
         ] {
             assert!(net_proxy_bypass(host, None), "{host}");
         }
 
-        assert!(net_proxy_bypass("[::1]", None));
-        assert!(!net_proxy_bypass("example.org", None));
+        for host in ["127.1.2.3", "0:0:0:0:0:0:0:1", "[localhost]", "example.org"] {
+            assert!(!net_proxy_bypass(host, None), "{host}");
+        }
     }
 
     #[test]

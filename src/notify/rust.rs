@@ -23,7 +23,8 @@ pub struct NotifyRust;
 
 impl NotifyRust {
     /// Shows a notification of `summary` over `body`, under the
-    /// platform's default application.
+    /// platform's default application, playing the sound it names, as
+    /// notify-rust passes it to the platform.
     ///
     /// notify-rust's error tells no kind, so no absence can be told: any
     /// failure is [`NotifySendError::Failed`]. On macOS notify-rust sends
@@ -34,6 +35,10 @@ impl NotifyRust {
 
         let mut notification = Notification::new();
         notification.summary(&params.summary).body(&params.body);
+
+        if let Some(sound) = &params.sound_name {
+            notification.sound_name(sound);
+        }
 
         notification
             .show()

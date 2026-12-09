@@ -843,3 +843,32 @@ fn a_coroutine_is_answered_whole_by_the_host() {
     };
     assert_eq!(entries, vec![file]);
 }
+
+/// A file whose name is not UTF-8 is read and inspected at its exact path,
+/// handed as an `FsPath`, while its lossy text names nothing.
+#[cfg(unix)]
+#[test]
+fn a_path_not_utf8_reaches_its_file_exactly() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    use io_free_hosts::fs::std::{fs_path_from_std, fs_path_to_std};
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join(OsStr::from_bytes(b"conf\xffig.toml"));
+    fs::write(&path, "x = 1\n").unwrap();
+
+    let exact = fs_path_from_std(&path);
+    assert_eq!(fs_path_to_std(&exact).unwrap(), path.as_path());
+    assert_eq!(exact.to_str(), None);
+
+    let mut host = Host::new();
+    let meta = host.ask(IO.path_meta(exact.clone())).unwrap();
+    let bytes = host.ask(IO.file_read(exact)).unwrap();
+
+    assert_eq!(meta.len, 6);
+    assert_eq!(bytes, b"x = 1\n");
+
+    let lossy = path.to_string_lossy().into_owned();
+    let err = host.file_read(&lossy).unwrap_err();
+    assert!(matches!(err, FsError::NotFound), "{err:?}");
+}

@@ -9,7 +9,7 @@
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::Duration,
 };
@@ -28,6 +28,16 @@ use io_free_hosts::net::view::NetView;
 app! {
     net: io_free_hosts::net::std;
     env: io_free_hosts::env::std;
+}
+
+/// The application's configuration: the net view alone, shared with the
+/// net module.
+struct Config(Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
 }
 
 /// Echoes one line on the loopback, then waits for the client to close.
@@ -77,12 +87,28 @@ async fn echo(io: Io<AppVocab>, port: u16) -> Result<(Handle, Vec<u8>), NetError
 fn every_request_of_the_group_is_answered() {
     let port = serve();
     let view = NetView::default();
-    let mut app = App::new(&view);
+    let mut app = App::new(&Config(Arc::new(view)));
 
     let (handle, line) = app.run(|io| echo(io, port)).unwrap();
 
     assert_eq!(line, b"hello\n");
     assert!(app.modules.net.close(handle).is_err());
+}
+
+/// The net module shares its view: an `App<'static>` is built from a
+/// configuration dropped right after, and connects with its view.
+#[test]
+fn an_app_outlives_the_configuration_it_was_built_from() {
+    let port = serve();
+
+    let mut app: App<'static> = {
+        let config = Config(Arc::new(NetView::default()));
+        App::new(&config)
+    };
+
+    let (_, line) = app.run(|io| echo(io, port)).unwrap();
+
+    assert_eq!(line, b"hello\n");
 }
 
 /// Reads one byte of `handle`, asking no timeout.
@@ -114,7 +140,7 @@ fn a_read_asking_none_is_answered_under_the_read_deadline() {
             ..NetView::default()
         };
 
-        let output = App::new(&view).run(|io| read_one(io, port));
+        let output = App::new(&Config(Arc::new(view))).run(|io| read_one(io, port));
         let _ = done.send(output);
     });
 

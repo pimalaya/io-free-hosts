@@ -64,7 +64,7 @@ mod env_map {
 
     impl<V: Yields<EnvGet>> Serve<EnvGet, V> for EnvMap<'_> {
         fn serve<B: HostBuffers>(&mut self, name: String, answer: Answer<'_, V, B>) {
-            answer.reply(V::reply(self.0.env.get(name.as_str()).cloned()));
+            answer.reply(V::reply(Ok(self.0.env.get(name.as_str()).cloned())));
         }
     }
 
@@ -93,12 +93,12 @@ mod scripted {
 
 /// The application's configuration, projected onto each module's view.
 pub struct Config {
-    net: NetView,
+    net: Arc<NetView>,
     env: BTreeMap<&'static str, String>,
 }
 
-impl AsRef<NetView> for Config {
-    fn as_ref(&self) -> &NetView {
+impl AsRef<Arc<NetView>> for Config {
+    fn as_ref(&self) -> &Arc<NetView> {
         &self.net
     }
 }
@@ -277,8 +277,9 @@ fn http(port: u16, credentials: Option<(&str, &str)>) -> NetProxy {
     })
 }
 
-/// A view whose profile 0 goes through `proxy`, with `tls`.
-fn view(proxy: NetProxy, tls: Tls) -> NetView {
+/// A configuration whose profile 0 goes through `proxy`, with `tls`, and
+/// an empty environment.
+fn view(proxy: NetProxy, tls: Tls) -> Config {
     let profile = NetProfileView {
         tls,
         proxy,
@@ -287,7 +288,10 @@ fn view(proxy: NetProxy, tls: Tls) -> NetView {
 
     let mut view = NetView::default();
     view.profiles.insert(NetProfile::default(), profile);
-    view
+    Config {
+        net: Arc::new(view),
+        env: BTreeMap::new(),
+    }
 }
 
 fn socks5(port: u16) -> NetProxy {
@@ -327,7 +331,7 @@ fn tcp(host: &str, port: u16) -> NetEndpoint {
 #[test]
 fn a_loopback_target_is_reached_directly() {
     let (line, seen) = line_server();
-    let view = NetView::default();
+    let view = view(NetProxy::System, Tls::default());
     let mut app = real::App::new(&view);
 
     let reply = app.run(|io| ping(io, tcp("127.0.0.1", line))).unwrap();
@@ -356,7 +360,7 @@ fn the_system_proxy_comes_from_the_env_module() {
     let (line, seen) = line_server();
     let (proxy, asked) = socks5_server(&[("echo.test", line)]);
     let config = Config {
-        net: view(NetProxy::System, Tls::default()),
+        net: view(NetProxy::System, Tls::default()).net,
         env: BTreeMap::from([("ALL_PROXY", format!("socks5h://127.0.0.1:{proxy}"))]),
     };
     let mut app = scripted::App::new(&config);

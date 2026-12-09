@@ -9,7 +9,16 @@
 
 use std::{env, process::Command};
 
-use io_free::notify::NotifySendError;
+use io_free::notify::{NotifySendError, NotifySendParams};
+
+/// A notification asking the alarm sound, so its hint is built too.
+fn mail() -> NotifySendParams {
+    NotifySendParams {
+        summary: String::from("Mail"),
+        body: String::from("2 new"),
+        sound_name: Some(String::from("message-new-email")),
+    }
+}
 
 /// Set in the child process a test runs in.
 const NOTIFY_CHILD: &str = "IO_FREE_HOSTS_NOTIFY_CHILD";
@@ -53,7 +62,7 @@ fn without_a_session_bus_dbus_answers_unavailable() {
     }
 
     let mut app = App::new(&());
-    let notify = |io: io_free::io::Io<AppVocab>| io.notify_send("Mail".into(), "2 new".into());
+    let notify = |io: io_free::io::Io<AppVocab>| io.notify_send(mail());
 
     let first = app.run(notify);
     let again = app.run(notify);
@@ -82,7 +91,7 @@ fn without_a_session_bus_zbus_answers_unavailable() {
     }
 
     let mut app = App::new(&());
-    let notified = app.run(|io| io.notify_send("Mail".into(), "2 new".into()));
+    let notified = app.run(|io| io.notify_send(mail()));
 
     assert!(
         matches!(notified, Err(NotifySendError::Unavailable)),
@@ -104,7 +113,7 @@ fn without_a_session_bus_zbus_answers_unavailable_asynchronously() {
     }
 
     let mut app = App::new(&());
-    let notified = app.run(|io| io.notify_send("Mail".into(), "2 new".into()));
+    let notified = app.run(|io| io.notify_send(mail()));
     let notified = async_io::block_on(notified);
 
     assert!(

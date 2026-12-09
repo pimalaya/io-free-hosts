@@ -65,36 +65,46 @@ Through an HTTP proxy, `net_connect` SHALL open the proxy's TCP endpoint with th
 
 ### Requirement: The system's proxy
 
-For `NetProxy::System`, the default, `net_connect` SHALL read the environment through `EnvGet` at each connection, so the decision sees the target: a target that the bypass rule sends direct (see "Bypass") SHALL open directly; else the first variable set of a list SHALL name the proxy, an empty value counting as unset, and none set SHALL go direct. The list SHALL be `https_proxy`, `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY` for an HTTPS target, an implicit TLS endpoint whose ALPN offers `http/1.0`, `http/1.1` or `h2`, and `all_proxy`, `ALL_PROXY` for any other: the scheme's variable before `all_proxy`, as curl reads them, and never for a protocol it does not name. `http_proxy` SHALL NOT be read: a plain TCP endpoint carries no sign that it is HTTP. The first variable set SHALL be the only one read: a value that is not a proxy URL SHALL fail the connection, never fall through to the next variable or to a direct connection, its error naming the variable as spelled. A value that is not valid Unicode reads as unset, as io-free's `EnvGet` answers it.
+For `NetProxy::System`, the default, `net_connect` SHALL read the environment through `EnvGet` at each connection, so the decision sees the target, as io-free-hosts' `Proxy::System` read it before the app catalogue (ccb8bfb), one behaviour for every library and connection: a target that the bypass rule sends direct (see "Bypass") SHALL open directly; else the first variable set of `all_proxy`, `ALL_PROXY`, `https_proxy`, `HTTPS_PROXY`, in that order and for every target whatever its protocol, SHALL name the proxy, an empty value counting as unset, and none set SHALL go direct. `http_proxy` SHALL NOT be read. The first variable set SHALL be the only one read: a value that is not a proxy URL, or that is not valid Unicode (`EnvGetError::NotUnicode`, `NetProxyError::NotUtf8`), SHALL fail the connection, never fall through to the next variable or to a direct connection, its error naming the variable as spelled. The decision SHALL log where its route came from: `no_proxy` for a bypass, the variable's name, `direct` when none is set, `config` for a profile's own proxy.
 
 #### Scenario: The proxy of the environment
 - GIVEN `ALL_PROXY=socks5h://proxy.test:1080`
 - WHEN a session connects to `imap.example.org`
 - THEN the env module is asked `no_proxy`, `NO_PROXY`, `all_proxy` and `ALL_PROXY`, and the host opens `proxy.test:1080`
 
-#### Scenario: An HTTPS target
-- GIVEN `HTTPS_PROXY=http://proxy.test:3128` and `all_proxy` set
-- WHEN a session connects to `dav.example.org:443` over implicit TLS offering `http/1.1`
-- THEN the env module is asked `no_proxy`, `NO_PROXY`, `https_proxy` and `HTTPS_PROXY`, and the host opens `proxy.test:3128`
+#### Scenario: Every target reads all_proxy first
+- GIVEN `HTTPS_PROXY=http://proxy.test:3128` and `all_proxy=socks5://socks.test`
+- WHEN a session connects to `imap.example.org` plain, over implicit TLS offering `imap`, or to `dav.example.org:443` offering `http/1.1`
+- THEN the env module is asked `no_proxy`, `NO_PROXY` and `all_proxy`, and the host opens `socks.test:1080`
 
-#### Scenario: A target that is not HTTPS
+#### Scenario: https_proxy for every target
 - GIVEN `https_proxy=http://proxy.test:3128` alone
-- WHEN a session connects to `imap.example.org`, plain or over implicit TLS offering `imap`
-- THEN `https_proxy` is never asked and the host opens the target directly
+- WHEN a session connects to `imap.example.org`
+- THEN the host opens `proxy.test:3128`
 
 #### Scenario: A malformed variable
 - GIVEN `all_proxy=htp://alice:secret@proxy.test` and `ALL_PROXY=socks5://proxy.test`
 - WHEN a session connects
 - THEN it fails with ``Invalid all_proxy: Unsupported proxy scheme `htp` in htp://proxy.test``, nothing opened
 
+#### Scenario: A variable that is not valid Unicode
+- GIVEN `all_proxy` set to bytes that are not UTF-8, and `https_proxy` set
+- WHEN a session connects
+- THEN it fails with `Invalid all_proxy: Value is not UTF-8`, nothing opened
+
 ### Requirement: Bypass
 
-`net_proxy_bypass` SHALL be a pure function of a target host and a `no_proxy` value. Loopback targets (`localhost`, a name under `.localhost`, a loopback IP literal, bracketed or not) SHALL always bypass, before any variable is read. Beyond them, an entry of the comma-separated `no_proxy`, read from `no_proxy` then `NO_PROXY`, SHALL bypass a target it matches exactly or as a domain suffix, case and surrounding dots aside, and `*` SHALL bypass every target.
+`net_proxy_bypass` SHALL be a pure function of a target host and a `no_proxy` value. A bracketed IPv6 literal SHALL be taken without its brackets, then the host trimmed of spaces and trailing dots and lowercased. Loopback targets, `localhost`, a name under `.localhost`, `127.0.0.1` and `::1` as spelled, SHALL always bypass, before any variable is read; the rest of 127/8 and other spellings of `::1` SHALL NOT. Beyond them, an entry of the comma-separated `no_proxy`, read from `no_proxy` then `NO_PROXY`, an empty value or one that is not valid Unicode counting as unset, SHALL bypass a target it matches exactly or as a domain suffix, case and surrounding dots aside, and `*` SHALL bypass every target.
 
 #### Scenario: A suffix entry
 - GIVEN `NO_PROXY=localdomain, example.org` and `all_proxy` set
 - WHEN a session connects to `imap.example.org`
 - THEN the host opens `imap.example.org:143` directly, and `all_proxy` is never read
+
+#### Scenario: Loopback as spelled
+- GIVEN `all_proxy` set
+- WHEN a session connects to `127.0.0.1`, then to `127.1.2.3`
+- THEN the first opens directly reading no variable, the second goes through the proxy
 
 ### Requirement: Proxy URLs
 

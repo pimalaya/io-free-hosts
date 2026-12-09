@@ -7,7 +7,7 @@
 use std::{io, sync::Arc};
 
 use io_free::{
-    env::EnvGet,
+    env::{EnvGet, EnvGetError},
     io::Io,
     net::{
         Handle, NetError, NetOpenIo,
@@ -32,16 +32,9 @@ use crate::net::{
     proxy::{NetProxy, NetProxyError, NetProxyServer, net_proxy_bypass},
     view::NetView,
 };
-
-/// The variables naming the system's proxy, read in turn until one is set.
-const NET_PROXY_VARS: [&str; 2] = ["all_proxy", "ALL_PROXY"];
-
-/// The variables naming the system's proxy for an HTTPS target, read in
-/// turn before [`NET_PROXY_VARS`].
-const NET_HTTPS_PROXY_VARS: [&str; 4] = ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"];
-
-/// The ALPN protocols (RFC 7301) telling an implicit TLS endpoint is HTTPS.
-const NET_HTTPS_ALPN: [&str; 3] = ["http/1.0", "http/1.1", "h2"];
+/// The variables naming the system's proxy, read in turn until one is set,
+/// for every target.
+const NET_PROXY_VARS: [&str; 4] = ["all_proxy", "ALL_PROXY", "https_proxy", "HTTPS_PROXY"];
 
 /// The variables naming the hosts the system's proxy is bypassed for.
 const NET_NO_PROXY_VARS: [&str; 2] = ["no_proxy", "NO_PROXY"];
@@ -72,26 +65,26 @@ where
     };
 
     let system;
-    let proxy = match &profile.proxy {
+    let (proxy, source) = match &profile.proxy {
         NetProxy::System => {
-            let https = net_https(&to.endpoint);
-            let system_proxy = net_proxy_system(io, host, https).await;
-            system = system_proxy.map_err(NetError::failed)?;
-            &system
+            let system_proxy = net_proxy_system(io, host).await;
+            let (proxy, source) = system_proxy.map_err(NetError::failed)?;
+            system = proxy;
+            (&system, source)
         }
-        proxy => proxy,
+        proxy => (proxy, "config"),
     };
 
     match proxy {
         NetProxy::None | NetProxy::System => {
-            debug!("connect directly");
+            debug!("connect directly (source: {source})");
             trace!("host: {host}");
             trace!("port: {port}");
 
             io.open(to.endpoint, to.profile).await
         }
-        NetProxy::Socks5(server) => net_connect_socks5(io, server, to).await,
-        NetProxy::Http(server) => net_connect_http(io, server, to).await,
+        NetProxy::Socks5(server) => net_connect_socks5(io, server, to, source).await,
+        NetProxy::Http(server) => net_connect_http(io, server, to, source).await,
     }
 }
 
@@ -100,6 +93,7 @@ async fn net_connect_socks5<V>(
     io: Io<V>,
     server: &NetProxyServer,
     to: NetConnectTo,
+    source: &str,
 ) -> Result<Handle, NetError>
 where
     V: NetOpenIo,
@@ -125,7 +119,7 @@ where
         }
     };
 
-    debug!("connect through socks5 proxy");
+    debug!("connect through socks5 proxy (source: {source})");
     trace!("proxy host: {}", server.host);
     trace!("proxy port: {}", server.port);
     trace!("host: {host}");
@@ -156,6 +150,7 @@ async fn net_connect_http<V>(
     io: Io<V>,
     server: &NetProxyServer,
     to: NetConnectTo,
+    source: &str,
 ) -> Result<Handle, NetError>
 where
     V: NetOpenIo,
@@ -175,7 +170,7 @@ where
         }
     };
 
-    debug!("connect through http proxy");
+    debug!("connect through http proxy (source: {source})");
     trace!("proxy host: {}", server.host);
     trace!("proxy port: {}", server.port);
     trace!("host: {host}");
@@ -222,77 +217,58 @@ where
     Ok(handle)
 }
 
-/// Whether `endpoint` is HTTPS: implicit TLS offering an HTTP protocol
-/// through ALPN ([`NET_HTTPS_ALPN`]), the only sign of HTTP a connection
-/// carries.
-fn net_https(endpoint: &NetEndpoint) -> bool {
-    match endpoint {
-        NetEndpoint::Tls { alpn, .. } => alpn
-            .iter()
-            .any(|alpn| NET_HTTPS_ALPN.contains(&alpn.as_str())),
-        _ => false,
-    }
-}
-
-/// The proxy the environment names for `host`: direct when bypassed (see
-/// [`net_proxy_bypass`]), else the first set of [`NET_HTTPS_PROXY_VARS`]
-/// for an HTTPS target, of [`NET_PROXY_VARS`] for any other.
+/// The proxy the environment names for `host`, with the label of where it
+/// was read for the logs: direct when bypassed (see [`net_proxy_bypass`]),
+/// labelled `no_proxy`; else the first set of [`NET_PROXY_VARS`], labelled
+/// by its name; else direct, labelled `direct`.
 ///
 /// An empty value is unset. The first variable set is the only one read: a
-/// value that is not a proxy URL fails, naming the variable, so a typo
-/// never bypasses the proxy asked for.
-async fn net_proxy_system<V>(io: Io<V>, host: &str, https: bool) -> Result<NetProxy, NetProxyError>
+/// value that is not a proxy URL, or not valid Unicode, fails naming the
+/// variable, so a typo never bypasses the proxy asked for.
+async fn net_proxy_system<V>(
+    io: Io<V>,
+    host: &str,
+) -> Result<(NetProxy, &'static str), NetProxyError>
 where
     V: Yields<EnvGet>,
 {
     if net_proxy_bypass(host, None) {
-        debug!("bypass system proxy for loopback");
-        return Ok(NetProxy::None);
+        return Ok((NetProxy::None, "no_proxy"));
     }
 
-    let no_proxy = net_env_first(io, NET_NO_PROXY_VARS).await;
+    let mut no_proxy = None;
 
-    if let Some((name, no_proxy)) = &no_proxy
-        && net_proxy_bypass(host, Some(no_proxy))
-    {
-        debug!("bypass system proxy as {name} says");
-        return Ok(NetProxy::None);
-    }
-
-    let proxy = match https {
-        true => net_env_first(io, NET_HTTPS_PROXY_VARS).await,
-        false => net_env_first(io, NET_PROXY_VARS).await,
-    };
-
-    let Some((name, raw)) = proxy else {
-        return Ok(NetProxy::None);
-    };
-
-    trace!("read system proxy from {name}");
-
-    NetProxy::from_url(&raw).map_err(|err| NetProxyError::Var {
-        name,
-        source: Box::new(err),
-    })
-}
-
-/// The first of `names` set to a value that is not empty, with its name.
-async fn net_env_first<V, const N: usize>(
-    io: Io<V>,
-    names: [&'static str; N],
-) -> Option<(&'static str, String)>
-where
-    V: Yields<EnvGet>,
-{
-    for name in names {
-        if let Some(value) = io.env_get(name.into()).await
+    for name in NET_NO_PROXY_VARS {
+        if let Ok(Some(value)) = io.env_get(name.into()).await
             && !value.is_empty()
         {
-            return Some((name, value));
+            no_proxy = Some(value);
+            break;
         }
     }
 
-    None
+    if net_proxy_bypass(host, no_proxy.as_deref()) {
+        return Ok((NetProxy::None, "no_proxy"));
+    }
+
+    for name in NET_PROXY_VARS {
+        let raw = match io.env_get(name.into()).await {
+            Ok(Some(raw)) if !raw.is_empty() => Ok(raw),
+            Ok(_) => continue,
+            Err(EnvGetError::NotUnicode) => Err(NetProxyError::NotUtf8),
+        };
+
+        let proxy = raw.and_then(|raw| NetProxy::from_url(&raw));
+
+        let proxy = proxy.map_err(|err| NetProxyError::Var {
+            name,
+            source: Box::new(err),
+        })?;
+
+        return Ok((proxy, name));
+    }
+
+    Ok((NetProxy::None, "direct"))
 }
 
 /// The error of a connection naming a profile the view lacks.
