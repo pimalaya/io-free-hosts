@@ -1,11 +1,11 @@
 //! # Live proxy
 //!
-//! The net module through a real SOCKS5 proxy, spawned in Docker by
-//! tests/proxy.sh: each test reads the banner of a target only the proxy
-//! can resolve.
+//! The net module through real SOCKS5 and HTTP `CONNECT` proxies, spawned in
+//! Docker by tests/proxy.sh: each test reads the banner of a target only
+//! the proxy can resolve.
 //!
 //! ```sh
-//! ./tests/proxy.sh
+//! ./tests/proxy.sh up
 //! cargo test --test proxy -- --ignored
 //! ./tests/proxy.sh down
 //! ```
@@ -26,6 +26,7 @@ use io_free_hosts::net::{
     proxy::{NetProxy, NetProxyCredentials, NetProxyError, NetProxyServer},
     view::{NetProfileView, NetView},
 };
+use io_http::rfc9112::connect::Http11ConnectError;
 use io_socks::rfc1928::connect::Socks5ConnectError;
 use secrecy::SecretString;
 
@@ -74,6 +75,8 @@ io_free::app! {
 const PROXY_HOST: &str = "127.0.0.1";
 const PROXY_PORT: u16 = 11080;
 const PROXY_AUTH_PORT: u16 = 11081;
+const HTTP_PORT: u16 = 13128;
+const HTTP_AUTH_PORT: u16 = 13129;
 const BANNER: &str = "io-free-hosts-tunnel-ok";
 
 /// The application's configuration.
@@ -125,6 +128,19 @@ fn socks5(port: u16, credentials: Option<(&str, &str)>) -> NetProxy {
     });
 
     NetProxy::Socks5(NetProxyServer {
+        host: PROXY_HOST.into(),
+        port,
+        credentials,
+    })
+}
+
+fn http(port: u16, credentials: Option<(&str, &str)>) -> NetProxy {
+    let credentials = credentials.map(|(user, pass)| NetProxyCredentials {
+        user: user.into(),
+        pass: SecretString::from(pass),
+    });
+
+    NetProxy::Http(NetProxyServer {
         host: PROXY_HOST.into(),
         port,
         credentials,
@@ -197,6 +213,52 @@ fn wrong_credentials_are_rejected() {
 fn the_system_proxy_carries_its_credentials() {
     let url = format!("socks5h://test:secret@{PROXY_HOST}:{PROXY_AUTH_PORT}");
     let config = config(NetProxy::System, &[("all_proxy", &url)]);
+    let banner = App::new(&config).run(banner).unwrap();
+    assert_eq!(banner, BANNER);
+}
+
+#[test]
+#[ignore = "needs tests/proxy.sh"]
+fn http_tunnels_without_authentication() {
+    let config = config(http(HTTP_PORT, None), &[]);
+    let banner = App::new(&config).run(banner).unwrap();
+    assert_eq!(banner, BANNER);
+}
+
+#[test]
+#[ignore = "needs tests/proxy.sh"]
+fn http_tunnels_with_credentials() {
+    let config = config(http(HTTP_AUTH_PORT, Some(("test", "secret"))), &[]);
+    let banner = App::new(&config).run(banner).unwrap();
+    assert_eq!(banner, BANNER);
+}
+
+/// The proxy answers 407 to credentials it refuses: the tunnel fails with
+/// that status.
+#[test]
+#[ignore = "needs tests/proxy.sh"]
+fn wrong_http_credentials_are_rejected() {
+    let config = config(http(HTTP_AUTH_PORT, Some(("test", "wrong"))), &[]);
+    let err = App::new(&config).run(banner).unwrap_err();
+
+    let source = err
+        .source()
+        .and_then(|err| err.downcast_ref::<NetProxyError>());
+    let Some(NetProxyError::HttpHandshake { source, .. }) = source else {
+        panic!("expected a handshake error, got {err:?}");
+    };
+
+    assert!(
+        matches!(source, Http11ConnectError::Refused(407)),
+        "{source:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs tests/proxy.sh"]
+fn the_system_http_proxy_carries_its_credentials() {
+    let url = format!("http://test:secret@{PROXY_HOST}:{HTTP_AUTH_PORT}");
+    let config = config(NetProxy::System, &[("ALL_PROXY", &url)]);
     let banner = App::new(&config).run(banner).unwrap();
     assert_eq!(banner, BANNER);
 }

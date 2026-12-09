@@ -8,16 +8,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 use std::{io, mem, time::Duration};
 
-use io_free::{
-    app::Serve,
-    buffer::HostBuffers,
-    net::{
-        Handle, NetError,
-        tls::{NetTlsAccept, NetTlsAcceptParams},
-    },
-    pump::Answer,
-    vocab::Yields,
-};
+use io_free::net::{Handle, NetError};
 use log::{debug, trace};
 
 use crate::{
@@ -96,16 +87,6 @@ impl NetHostStd<'_> {
                 stream.transport = transport;
                 Err(not_plain_tcp())
             }
-        }
-    }
-}
-
-/// Serves [`NetTlsAccept`] with [`NetHostStd::tls_accept`].
-impl<V: Yields<NetTlsAccept>> Serve<NetTlsAccept, V> for NetHostStd<'_> {
-    fn serve<B: HostBuffers>(&mut self, ask: NetTlsAcceptParams, answer: Answer<'_, V, B>) {
-        match self.tls_accept(ask.handle, ask.alpn) {
-            Ok(()) => answer.reply(V::reply(Ok(()))),
-            Err(err) => answer.fail::<NetTlsAccept>(err),
         }
     }
 }

@@ -1,32 +1,34 @@
 //! # Datagram
 //!
 //! `NetHostStd` datagram sockets over loopback UDP: a bind on port 0, a
-//! datagram sent whole to a std peer, a socket closed, and the wait a
-//! coroutine asks refused through its `Serve` of the datagram group.
+//! datagram sent whole to a std peer, a socket closed, and, through the
+//! net module of a catalogue, sockets numbered and closed alongside
+//! streams and the wait a coroutine asks refused.
 
-#![cfg(all(feature = "net", feature = "std"))]
+#![cfg(all(feature = "net", feature = "std", feature = "env"))]
 
 use std::{
     io,
-    net::{SocketAddr, UdpSocket},
-    pin::pin,
+    net::{SocketAddr, TcpListener, UdpSocket},
     time::Duration,
 };
 
 use io_free::{
-    app::Serve,
-    buffer::ReadBuffers,
+    app,
     io::Io,
-    net::{Handle, NetError, datagram::Datagram, wait::NetWaitFor},
-    pump::{Pump, PumpState},
-    vocab,
+    net::{
+        Handle, NetError,
+        connect::{NetEndpoint, NetProfile},
+        datagram::DatagramIo,
+        wait::NetWaitFor,
+    },
+    run::Run,
 };
 use io_free_hosts::net::{std::NetHostStd, view::NetView};
 
-vocab! {
-    App, AppYield, AppOutput {
-        Datagram(group io_free::datagram_group),
-    }
+app! {
+    net: io_free_hosts::net::std;
+    env: io_free_hosts::env::std;
 }
 
 /// A std UDP peer on loopback, reading for 5 s at most.
@@ -85,7 +87,7 @@ fn datagram_sockets_and_streams_share_no_handle() {
 }
 
 /// Binds a socket, sends one datagram to `peer`, then waits on it.
-async fn bind_send_wait(io: Io<App>, peer: SocketAddr) -> Result<(), NetError> {
+async fn bind_send_wait<V: DatagramIo>(io: Io<V>, peer: SocketAddr) -> Result<(), NetError> {
     let bound = io.bind("127.0.0.1:0".parse().unwrap()).await?;
     io.send_to(bound.handle, peer, b"ping".to_vec()).await?;
 
@@ -97,21 +99,9 @@ async fn bind_send_wait(io: Io<App>, peer: SocketAddr) -> Result<(), NetError> {
 fn a_wait_is_refused_after_the_requests_answered() {
     let peer = peer();
     let view = NetView::default();
-    let mut host = NetHostStd::new(&view);
-    let mut buffers = ReadBuffers::new(64, 1024);
+    let mut app = App::new(&view);
 
-    let coroutine = pin!(bind_send_wait(Io::new(), peer.local_addr().unwrap()));
-    let mut pump = Pump::<App, _, _>::new(coroutine, &mut buffers);
-
-    let output = loop {
-        match pump.resume() {
-            PumpState::Yielded {
-                request: AppYield::Datagram(ask),
-                answer,
-            } => <NetHostStd as Serve<Datagram, App>>::serve(&mut host, ask, answer),
-            PumpState::Complete(output) => break output,
-        }
-    };
+    let output = app.run(|io| bind_send_wait(io, peer.local_addr().unwrap()));
 
     let mut buf = [0u8; 16];
     let (n, _) = peer.recv_from(&mut buf).unwrap();
@@ -122,4 +112,33 @@ fn a_wait_is_refused_after_the_requests_answered() {
     };
     let kind = err.downcast_ref::<io::Error>().map(io::Error::kind);
     assert_eq!(kind, Some(io::ErrorKind::Unsupported));
+}
+
+/// One module holds streams and sockets: a socket takes the next handle of
+/// the stream before it, and the net slot's `NetClose` closes either.
+#[test]
+fn the_net_module_numbers_and_closes_sockets_and_streams_together() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = NetEndpoint::Tcp {
+        host: String::from("127.0.0.1"),
+        port: listener.local_addr().unwrap().port(),
+    };
+    let peer = peer();
+    let peer_addr = peer.local_addr().unwrap();
+    let view = NetView::default();
+    let mut app = App::new(&view);
+
+    let (stream, socket, after_close) = app
+        .run(|io| async move {
+            let stream = io.connect(endpoint, NetProfile::default()).await?;
+            let socket = io.bind("127.0.0.1:0".parse().unwrap()).await?.handle;
+            io.close(socket).await?;
+            io.close(stream).await?;
+            let after_close = io.send_to(socket, peer_addr, b"x".to_vec()).await;
+            Ok::<_, NetError>((stream, socket, after_close))
+        })
+        .unwrap();
+
+    assert_eq!((stream, socket), (Handle(0), Handle(1)));
+    assert!(matches!(after_close, Err(NetError::Failed(_))));
 }

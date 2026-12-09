@@ -9,8 +9,9 @@
 //! A proxy URL shows only its scheme, host and port: its credentials never
 //! reach an error or a log.
 
-use std::{error::Error, fmt, net::IpAddr, str};
+use std::{error::Error, fmt, net::IpAddr, str, sync::Arc};
 
+use io_http::{rfc7617::basic::HttpAuthBasicError, rfc9112::connect::Http11ConnectError};
 use io_socks::{
     rfc1928::{address::Socks5AddressError, connect::Socks5ConnectError},
     rfc1929::{Socks5Credentials, Socks5CredentialsError},
@@ -69,8 +70,17 @@ pub enum NetProxyError {
         /// Why.
         source: Socks5ConnectError,
     },
-    /// HTTP `CONNECT` tunnels are not supported yet.
-    HttpUnsupported,
+    /// The credentials could never authenticate through HTTP Basic.
+    HttpCredentials(Arc<HttpAuthBasicError>),
+    /// The HTTP `CONNECT` handshake failed.
+    HttpHandshake {
+        /// The target host.
+        host: String,
+        /// The target port.
+        port: u16,
+        /// Why.
+        source: Http11ConnectError,
+    },
 }
 
 impl fmt::Display for NetProxyError {
@@ -107,7 +117,10 @@ impl fmt::Display for NetProxyError {
             Self::Socks5Handshake { host, port, .. } => {
                 write!(f, "SOCKS5 handshake to {host}:{port} failed")
             }
-            Self::HttpUnsupported => f.write_str("HTTP CONNECT proxies are not supported yet"),
+            Self::HttpCredentials(_) => f.write_str("Invalid HTTP proxy credentials"),
+            Self::HttpHandshake { host, port, .. } => {
+                write!(f, "HTTP proxy tunnel to {host}:{port} failed")
+            }
         }
     }
 }
@@ -120,6 +133,8 @@ impl Error for NetProxyError {
             Self::Socks5Target(err) => Some(err),
             Self::Socks5Credentials(err) => Some(err),
             Self::Socks5Handshake { source, .. } => Some(source),
+            Self::HttpCredentials(err) => Some(&**err),
+            Self::HttpHandshake { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -135,12 +150,14 @@ pub enum NetProxy {
     None,
     /// A SOCKS5 tunnel (RFC 1928).
     Socks5(NetProxyServer),
-    /// An HTTP `CONNECT` tunnel: not supported yet, a connection through
-    /// one fails.
+    /// An HTTP `CONNECT` tunnel (RFC 9110 §9.3.6), its credentials sent as
+    /// HTTP Basic.
     Http(NetProxyServer),
     /// The proxy the environment names, read at each connection: `no_proxy`
-    /// and `NO_PROXY` first ([`net_proxy_bypass`]), then the first set of
-    /// `all_proxy` and `ALL_PROXY`, a direct connection when none is.
+    /// and `NO_PROXY` first ([`net_proxy_bypass`]), then for an HTTPS
+    /// target `https_proxy` and `HTTPS_PROXY`, then `all_proxy` and
+    /// `ALL_PROXY`, the first set the only one read, a direct connection
+    /// when none is.
     #[default]
     System,
 }

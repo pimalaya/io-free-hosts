@@ -2,9 +2,10 @@
 //!
 //! The route [`net_connect`] decides, on a catalogue whose net module
 //! fronts each `NetConnect` with it over a scripted peer, and whose env
-//! module answers from the test: direct, SOCKS5 with and without
-//! credentials, an implicit TLS endpoint upgraded past the tunnel, the
-//! system's proxy, its bypass, and the failures.
+//! module answers from the test: direct, SOCKS5 and HTTP `CONNECT` with and
+//! without credentials, an implicit TLS endpoint upgraded past each tunnel,
+//! the system's proxy (`https_proxy` for HTTPS targets only), its bypass,
+//! and the failures.
 
 #![cfg(feature = "net")]
 
@@ -108,6 +109,7 @@ mod net_script {
                     answer.reply(<V as Yields<NetClose>>::reply(Ok(())));
                 }
                 NetYield::Connect(_) => panic!("connect served without the front"),
+                _ => panic!("a request no connect asks"),
             }
         }
 
@@ -230,6 +232,9 @@ fn view(proxy: NetProxy) -> NetView {
     view
 }
 
+/// The HTTP proxy granting the tunnel.
+const HTTP_GRANTED: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
+
 /// A SOCKS5 proxy at `proxy.test:1080`.
 fn socks5(credentials: Option<NetProxyCredentials>) -> NetProxy {
     NetProxy::Socks5(NetProxyServer {
@@ -239,10 +244,28 @@ fn socks5(credentials: Option<NetProxyCredentials>) -> NetProxy {
     })
 }
 
+/// An HTTP `CONNECT` proxy at `proxy.test:3128`.
+fn http(credentials: Option<NetProxyCredentials>) -> NetProxy {
+    NetProxy::Http(NetProxyServer {
+        host: String::from("proxy.test"),
+        port: 3128,
+        credentials,
+    })
+}
+
 fn imap() -> NetEndpoint {
     NetEndpoint::Tcp {
         host: String::from("imap.example.org"),
         port: 143,
+    }
+}
+
+/// An HTTPS endpoint, its ALPN offering HTTP/1.1.
+fn https() -> NetEndpoint {
+    NetEndpoint::Tls {
+        host: String::from("dav.example.org"),
+        port: 443,
+        alpn: vec![String::from("http/1.1")],
     }
 }
 
@@ -464,15 +487,119 @@ fn a_malformed_system_proxy_fails_the_connect() {
     );
 }
 
+/// The proxy is opened, asked the tunnel in authority form, and the
+/// target's first bytes, come with the proxy's answer, reach the session.
 #[test]
-fn an_http_proxy_is_not_supported_yet() {
-    let server = NetProxyServer {
-        host: String::from("proxy.test"),
-        port: 3128,
-        credentials: None,
+fn an_http_proxy_tunnels_to_the_target() {
+    let script = Script {
+        net: view(http(None)),
+        reads: vec![b"HTTP/1.1 200 Connection established\r\n\r\n* OK\r\n"],
+        env: Vec::new(),
+    };
+    let mut app = App::new(&script);
+
+    let greeting = app.run(|io| async move {
+        let handle = connect(io, imap()).await?;
+        io.read_until(handle, |mut view| {
+            let line = view.data().to_vec();
+            view.consume(line.len());
+            Some(line)
+        })
+        .await
+    });
+
+    assert_eq!(greeting.unwrap(), b"* OK\r\n");
+    assert_eq!(
+        app.modules.net.seen,
+        ["open proxy.test:3128", "write 1", "read 1"],
+    );
+    assert_eq!(
+        app.modules.net.written,
+        [b"CONNECT imap.example.org:143 HTTP/1.1\r\nHost: imap.example.org:143\r\n\r\n"],
+    );
+}
+
+#[test]
+fn an_http_proxy_gets_its_credentials_as_basic() {
+    let credentials = NetProxyCredentials {
+        user: String::from("alice"),
+        pass: SecretString::from("secret"),
     };
     let script = Script {
-        net: view(NetProxy::Http(server)),
+        net: view(http(Some(credentials))),
+        reads: vec![HTTP_GRANTED],
+        env: Vec::new(),
+    };
+    let mut app = App::new(&script);
+
+    app.run(|io| connect(io, imap())).unwrap();
+
+    let request = String::from_utf8(app.modules.net.written[0].clone()).unwrap();
+    assert!(
+        request.contains("\r\nProxy-Authorization: Basic YWxpY2U6c2VjcmV0\r\n"),
+        "{request}",
+    );
+}
+
+/// The tunnel ends at the target's TLS, verified against its name and
+/// offering its ALPN, on the stream opened to the proxy.
+#[test]
+fn an_implicit_tls_endpoint_is_upgraded_past_the_http_tunnel() {
+    let script = Script {
+        net: view(http(None)),
+        reads: vec![HTTP_GRANTED],
+        env: Vec::new(),
+    };
+    let mut app = App::new(&script);
+
+    let endpoint = NetEndpoint::Tls {
+        host: String::from("imap.example.org"),
+        port: 993,
+        alpn: vec![String::from("imap")],
+    };
+    app.run(|io| connect(io, endpoint)).unwrap();
+
+    assert_eq!(
+        app.modules.net.seen,
+        [
+            "open proxy.test:3128",
+            "write 1",
+            "read 1",
+            "upgrade 1 imap.example.org [\"imap\"]",
+        ],
+    );
+}
+
+/// A tunnel refused closes the stream to the proxy and fails the connect,
+/// naming the target and the status.
+#[test]
+fn a_refused_http_tunnel_closes_the_proxy_stream() {
+    let script = Script {
+        net: view(http(None)),
+        reads: vec![b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"],
+        env: Vec::new(),
+    };
+    let mut app = App::new(&script);
+
+    let err = app.run(|io| connect(io, imap())).unwrap_err();
+
+    assert_eq!(app.modules.net.seen.last().unwrap(), "close 1");
+    assert_eq!(
+        chain(&err),
+        "Network request failed: HTTP proxy tunnel to imap.example.org:143 failed: \
+         HTTP CONNECT failed: proxy refused the tunnel with status 407",
+    );
+}
+
+/// Credentials Basic cannot carry fail before the proxy is opened.
+#[test]
+fn an_http_username_holding_a_colon_fails_before_anything_is_opened() {
+    let credentials = NetProxyCredentials {
+        user: String::from("al:ice"),
+        pass: SecretString::from("secret"),
+    };
+    let script = Script {
+        net: view(http(Some(credentials))),
         reads: Vec::new(),
         env: Vec::new(),
     };
@@ -482,7 +609,84 @@ fn an_http_proxy_is_not_supported_yet() {
 
     assert!(app.modules.net.seen.is_empty());
     let source = err.source().unwrap().downcast_ref::<NetProxyError>();
-    assert!(matches!(source, Some(NetProxyError::HttpUnsupported)));
+    assert!(matches!(source, Some(NetProxyError::HttpCredentials(_))));
+}
+
+/// An HTTPS target, its ALPN offering HTTP, reads `https_proxy` before
+/// `all_proxy`, as curl does.
+#[test]
+fn an_https_target_reads_https_proxy_first() {
+    let script = Script {
+        net: view(NetProxy::System),
+        reads: vec![HTTP_GRANTED],
+        env: vec![
+            ("HTTPS_PROXY", "http://proxy.test:3128"),
+            ("all_proxy", "socks5://socks.test"),
+        ],
+    };
+    let mut app = App::new(&script);
+
+    app.run(|io| connect(io, https())).unwrap();
+
+    assert_eq!(app.modules.net.seen[0], "open proxy.test:3128");
+    assert_eq!(
+        app.modules.env.asked,
+        ["no_proxy", "NO_PROXY", "https_proxy", "HTTPS_PROXY"],
+    );
+}
+
+#[test]
+fn an_https_target_falls_back_to_all_proxy() {
+    let script = Script {
+        net: view(NetProxy::System),
+        reads: vec![SOCKS5_NO_AUTH, SOCKS5_GRANTED],
+        env: vec![("ALL_PROXY", "socks5://socks.test")],
+    };
+    let mut app = App::new(&script);
+
+    app.run(|io| connect(io, https())).unwrap();
+
+    assert_eq!(app.modules.net.seen[0], "open socks.test:1080");
+    assert_eq!(
+        app.modules.env.asked,
+        [
+            "no_proxy",
+            "NO_PROXY",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY"
+        ],
+    );
+}
+
+/// `https_proxy` names the proxy of HTTPS only: an IMAP target, plain or
+/// over TLS, never reads it.
+#[test]
+fn a_target_that_is_not_https_never_reads_https_proxy() {
+    let imaps = NetEndpoint::Tls {
+        host: String::from("imap.example.org"),
+        port: 993,
+        alpn: vec![String::from("imap")],
+    };
+
+    for endpoint in [imap(), imaps] {
+        let script = Script {
+            net: view(NetProxy::System),
+            reads: Vec::new(),
+            env: vec![("https_proxy", "http://proxy.test:3128")],
+        };
+        let mut app = App::new(&script);
+
+        app.run(|io| connect(io, endpoint)).unwrap();
+
+        assert!(app.modules.net.seen[0].starts_with("open "));
+        assert!(!app.modules.net.seen[0].contains("proxy.test"));
+        assert_eq!(
+            app.modules.env.asked,
+            ["no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY"],
+        );
+    }
 }
 
 #[test]

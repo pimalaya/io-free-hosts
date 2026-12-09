@@ -8,16 +8,17 @@ change: the-net-module
 ## ADDED Requirements
 
 - net: "The net module of a catalogue" (`net::std` exports `Module<'a>` and `Slot`, `NetHostStd::new(&NetView)` the only constructor, `NetView: AsRef<NetView>`), "A connection decided by the front" (`Serve<Net, V>`, every `NetConnect` answered by `net_connect` run as the front, refused if served plainly, `NetOpen` opening the endpoint itself).
-- proxy (new capability, cairn/spec/proxy.md): "The route decided by a coroutine", "Tunnels only", "A SOCKS5 tunnel", "HTTP CONNECT not supported yet", "The system's proxy", "Bypass", "Proxy URLs", "Errors".
+- proxy (new capability, cairn/spec/proxy.md): "The route decided by a coroutine", "Tunnels only", "A SOCKS5 tunnel", "An HTTP CONNECT tunnel" (io-http's `http11_connect`, Basic credentials, `NetProxyError::HttpCredentials` and `HttpHandshake`), "The system's proxy" (`https_proxy`, `HTTPS_PROXY` before `all_proxy`, `ALL_PROXY` for an HTTPS target, told by its ALPN; `http_proxy` never read), "Bypass", "Proxy URLs", "Errors".
 - env (new capability, cairn/spec/env.md): "The environment read for coroutines".
 - notify (new capability, cairn/spec/notify.md): "Desktop notifications for coroutines", "No notification service".
 - fs, process, time, random: "A catalogue module" each (`Module<'a>`, `Slot`, built from nothing, `Serve` for what it serves).
 
 ## MODIFIED Requirements
 
-- features, "Capabilities and runtimes": `env` joins the capabilities, `notify-dbus` and `notify-zbus` name the notify backends, `vendored` builds libdbus too; the default is `std`, `env` and `rustls-ring`; `net` pulls io-socks and secrecy.
+- features, "Capabilities and runtimes": `env` joins the capabilities, `notify-dbus` and `notify-zbus` name the notify backends, `vendored` builds libdbus too; the default is `std`, `env` and `rustls-ring`; `net` pulls io-socks, io-http (`connect` alone, no url crate) and secrecy.
 - net, "io-free network answers": `tls_upgrade` verifies the name its request asks, whatever the stream connected to (a tunnel's target), refusing a stream naming no host.
-- net, "One answer per network request": `Serve<Net, V>`, `Serve<NetTlsAccept, V>` and `Serve<Datagram, V>` replace `answer`, `answer_tls_accept` and `answer_datagram`.
+- net, "One answer per network request": `Serve<Net, V>` alone, over io-free's whole `Net` group (streams, `NetTlsAccept`, datagram sockets and `NetWait` in one handle table, io-free's one-net-slot of 2026-12-09), replaces `answer`, `answer_tls_accept` and `answer_datagram`.
+- net, "No wait": refused by that `Serve`.
 - net, "Network settings per profile": the profiles come from `NetView::profiles`, each holding TLS and a proxy the host never reads.
 - net, "Connect and write deadlines", "Read deadline": the deadlines come from the view, for the host's life.
 - net, "TLS accepted as the server": the certificate comes from `NetView::tls_accept`.

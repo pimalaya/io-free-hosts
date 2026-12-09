@@ -31,7 +31,9 @@ use io_free::{
     net::{
         Handle, Net, NetClose, NetError, NetIo, NetOpenIo, NetRead, NetWrite, NetYield,
         connect::{NetConnect, NetConnectTo, NetOpen, NetProfile},
-        tls::NetTlsUpgrade,
+        datagram::{DatagramIo, NetBind, NetSendTo},
+        tls::{NetTlsAccept, NetTlsUpgrade},
+        wait::NetWait,
     },
     pump::Answer,
     slot,
@@ -186,15 +188,19 @@ impl<'a> app::Module<'a> for NetHostStd<'a> {
     }
 }
 
-/// Serves io-free's network group, each `NetConnect` through [`net_connect`]
-/// run as the front, the rest plainly; a stream's read buffer goes with its
-/// close.
+/// Serves io-free's network group, streams and datagram sockets in one
+/// handle table: each `NetConnect` through [`net_connect`] run as the front,
+/// the rest plainly; a handle's read buffer goes with its close.
 impl<'a, V> Serve<Net, V> for NetHostStd<'a>
 where
-    V: NetIo + NetOpenIo + Yields<EnvGet>,
+    V: NetIo + NetOpenIo + DatagramIo + Yields<NetTlsAccept> + Yields<EnvGet>,
 {
     /// Answers every request but `NetConnect`, which only the front
     /// answers: asked here, it is refused rather than opened directly.
+    ///
+    /// `NetWait` is refused as `Unsupported`: std's blocking sockets cannot
+    /// watch several handles against a deadline without a poller, which
+    /// this crate does not carry.
     fn serve<B: HostBuffers>(&mut self, ask: NetYield, mut answer: Answer<'_, V, B>) {
         match ask {
             NetYield::Connect(_) => {
@@ -229,10 +235,26 @@ where
                 let written = self.write(params.handle, &params.bytes);
                 answer.reply(<V as Yields<NetWrite>>::reply(written));
             }
+            NetYield::TlsAccept(params) => match self.tls_accept(params.handle, params.alpn) {
+                Ok(()) => answer.reply(<V as Yields<NetTlsAccept>>::reply(Ok(()))),
+                Err(err) => answer.fail::<NetTlsAccept>(err),
+            },
             NetYield::Close(handle) => {
                 let closed = self.close(handle);
                 answer.buffers().remove(handle);
                 answer.reply(<V as Yields<NetClose>>::reply(closed));
+            }
+            NetYield::Bind(local) => {
+                answer.reply(<V as Yields<NetBind>>::reply(self.bind(local)));
+            }
+            NetYield::SendTo(params) => {
+                let sent = self.send_to(params.handle, params.peer, params.datagram);
+                answer.reply(<V as Yields<NetSendTo>>::reply(sent));
+            }
+            NetYield::Wait(_) => {
+                let err = "NetHostStd answers no wait: std sockets have no poller";
+                let err = io::Error::new(io::ErrorKind::Unsupported, err);
+                answer.fail::<NetWait>(NetError::failed(err));
             }
         }
     }

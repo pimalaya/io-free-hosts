@@ -10,7 +10,7 @@ The blocking net module of an application's catalogue, under the `net` and `std`
 
 ### Requirement: The net module of a catalogue
 
-`net::std` SHALL export `Module<'a>`, naming `NetHostStd<'a>`, and `Slot`, naming io-free's `slot::Net`, so an application names it in its `app!` as `net: io_free_hosts::net::std;`. `NetHostStd` SHALL be built from a `NetView` only (`NetHostStd::new(&view)`, or `Module::new` from the application's configuration through `AsRef<NetView>`), its profiles, deadlines and server certificate read from it for the host's life: no constructor argument and no setter SHALL be left for an application to pass, since a forgotten proxy would connect directly and silently. `NetView` SHALL implement `AsRef<NetView>`, so a configuration that is the view alone builds an `App`. The module's `Serve<Net, V>` SHALL ask the catalogue's vocabulary for the stream requests, `NetOpen` and `EnvGet`: a catalogue naming it names an env module too.
+`net::std` SHALL export `Module<'a>`, naming `NetHostStd<'a>`, and `Slot`, naming io-free's `slot::Net`, so an application names it in its `app!` as `net: io_free_hosts::net::std;`. `NetHostStd` SHALL be built from a `NetView` only (`NetHostStd::new(&view)`, or `Module::new` from the application's configuration through `AsRef<NetView>`), its profiles, deadlines and server certificate read from it for the host's life: no constructor argument and no setter SHALL be left for an application to pass, since a forgotten proxy would connect directly and silently. `NetView` SHALL implement `AsRef<NetView>`, so a configuration that is the view alone builds an `App`. The module's `Serve<Net, V>` SHALL ask the catalogue's vocabulary for every request of io-free's `Net` group and `EnvGet`: a catalogue naming it names an env module too.
 
 #### Scenario: A configuration projecting its network settings
 - GIVEN an application whose configuration implements `AsRef<NetView>`
@@ -46,12 +46,22 @@ Under the `net` and `std` features, `NetHostStd` SHALL answer the io-free networ
 
 ### Requirement: One answer per network request
 
-`NetHostStd` SHALL implement io-free's `Serve` for io-free's network group (see "A connection decided by the front"), answering each other request with the method matching it and removing a stream's read buffer when it answers its close; for `NetTlsAccept`, out of the group, with `tls_accept`; and for io-free's datagram group (see "Datagram sockets"). No catalogue module fills the datagram slot, whose sockets the net slot's `NetClose` closes: the datagram `Serve` is for a pump written by hand.
+`NetHostStd` SHALL implement io-free's `Serve` for io-free's `Net` group alone, which holds every network request, as one module: streams and datagram sockets in one handle table. It SHALL answer `NetConnect` through its front (see "A connection decided by the front"), `NetTlsAccept` with `tls_accept` (see "TLS accepted as the server"), `NetBind` and `NetSendTo` with `bind` and `send_to` (see "Datagram sockets"), refuse `NetWait` (see "No wait"), and answer each other request with the method matching it, removing a handle's read buffer when it answers its close.
 
 #### Scenario: A stream closed
 - GIVEN a stream whose read buffer holds unread bytes
 - WHEN the host serves its close
 - THEN the socket is closed and the buffer is gone
+
+#### Scenario: Sockets and streams in one table
+- GIVEN an `App` holding `net::std`
+- WHEN a coroutine connects a stream, binds a socket, then closes both
+- THEN the socket takes the handle after the stream's, and a send on it after its close fails
+
+#### Scenario: A server coroutine on a catalogue
+- GIVEN an `App` holding `net::std`, whose view holds a server certificate, and a stream attached to it
+- WHEN a server coroutine run on the `App` accepts TLS offering `smtp`, then echoes a line
+- THEN the client negotiates `smtp` and reads the echo
 
 ### Requirement: Network settings per profile
 
@@ -200,7 +210,7 @@ The view's `NetView::tls_accept` SHALL give the host the certificate chain and k
 
 ### Requirement: No wait
 
-The datagram `Serve` of `NetHostStd` SHALL refuse `NetWait` with `NetError::Failed` over an `io::Error` of kind `Unsupported`: a wait watches several handles against a deadline on the host's clock and wakes on a notification of the application, which std's blocking sockets cannot do without a poller.
+The `Serve` of `NetHostStd` SHALL refuse `NetWait` with `NetError::Failed` over an `io::Error` of kind `Unsupported`: a wait watches several handles against a deadline on the host's clock and wakes on a notification of the application, which std's blocking sockets cannot do without a poller.
 
 #### Scenario: A coroutine waiting for a reply
 - GIVEN a coroutine that bound a socket and sent a datagram, both answered

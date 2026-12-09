@@ -1,27 +1,15 @@
 //! # Net std datagram
 //!
-//! The datagram answers of [`NetHostStd`] over std's [`UdpSocket`].
-//!
-//! [`NetWait`] is refused: std's blocking sockets cannot watch several
-//! handles against a deadline without a poller, which this crate does not
-//! carry.
+//! The datagram answers of [`NetHostStd`] over std's [`UdpSocket`], its
+//! sockets numbered and closed alongside its streams. A wait is refused
+//! (see [`NetHostStd`]'s `Serve`).
 
 use std::{
     io,
     net::{SocketAddr, UdpSocket},
 };
 
-use io_free::{
-    app::Serve,
-    buffer::HostBuffers,
-    net::{
-        Handle, NetError,
-        datagram::{Datagram, DatagramIo, DatagramYield, NetBind, NetBindData, NetSendTo},
-        wait::NetWait,
-    },
-    pump::Answer,
-    vocab::Yields,
-};
+use io_free::net::{Handle, NetError, datagram::NetBindData};
 use log::{debug, trace};
 
 use crate::net::std::NetHostStd;
@@ -68,30 +56,6 @@ impl NetHostStd<'_> {
 
         datagram.clear();
         Ok(datagram)
-    }
-}
-
-/// Serves io-free's datagram group, refusing [`NetWait`].
-///
-/// For a hand-written pump: no catalogue module fills the datagram slot,
-/// whose sockets a `NetClose` of the net slot closes, so both slots would
-/// need one host.
-impl<V: DatagramIo> Serve<Datagram, V> for NetHostStd<'_> {
-    fn serve<B: HostBuffers>(&mut self, ask: DatagramYield, answer: Answer<'_, V, B>) {
-        match ask {
-            DatagramYield::Bind(local) => {
-                answer.reply(<V as Yields<NetBind>>::reply(self.bind(local)));
-            }
-            DatagramYield::SendTo(params) => {
-                let sent = self.send_to(params.handle, params.peer, params.datagram);
-                answer.reply(<V as Yields<NetSendTo>>::reply(sent));
-            }
-            DatagramYield::Wait(_) => {
-                let err = "NetHostStd answers no wait: std sockets have no poller";
-                let err = io::Error::new(io::ErrorKind::Unsupported, err);
-                answer.fail::<NetWait>(NetError::failed(err));
-            }
-        }
     }
 }
 

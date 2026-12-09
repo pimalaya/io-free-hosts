@@ -31,9 +31,10 @@
 //! others from nothing. Coroutines decide, hosts execute: the net module
 //! answers a library's `NetConnect` through its own coroutine,
 //! [`net::connect::net_connect`], which reads the profile's proxy (or the
-//! environment's, through `EnvGet`), opens the streams, runs the SOCKS5
-//! handshake and upgrades to TLS through the same catalogue. The host
-//! itself knows no proxy.
+//! environment's, through `EnvGet`), opens the streams, runs the SOCKS5 or
+//! HTTP `CONNECT` handshake and upgrades to TLS through the same catalogue.
+//! The host itself knows no proxy. The net module serves every network
+//! request, streams and datagram sockets in one handle table.
 //!
 //! [`tls`] holds the TLS settings of a profile. The TLS provider is picked
 //! here (`rustls-ring`, `rustls-aws` or `native-tls`), so a library on

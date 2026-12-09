@@ -1,9 +1,9 @@
 //! # Net module
 //!
 //! `net::std` on real loopback sockets, through `app!`: a direct connect,
-//! a SOCKS5 tunnel through an in-process proxy, the system's proxy read
-//! through a scripted env module overriding `env::std`, and a TLS profile
-//! of the view secured past the tunnel.
+//! SOCKS5 and HTTP `CONNECT` tunnels through in-process proxies, the
+//! system's proxy read through a scripted env module overriding `env::std`,
+//! and a TLS profile of the view secured past each tunnel.
 
 #![cfg(all(feature = "std", feature = "env", feature = "rustls-ring"))]
 
@@ -25,7 +25,7 @@ use io_free::{
 };
 use io_free_hosts::{
     net::{
-        proxy::{NetProxy, NetProxyServer},
+        proxy::{NetProxy, NetProxyCredentials, NetProxyServer},
         view::{NetProfileView, NetView},
     },
     tls::{Tls, TlsProvider, TlsServer},
@@ -35,6 +35,7 @@ use rustls::{
     ServerConfig, ServerConnection, StreamOwned,
     pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
 };
+use secrecy::SecretString;
 use tempfile::TempDir;
 
 /// An env module answering from the configuration, overriding `env::std`.
@@ -205,6 +206,77 @@ fn socks5_session(mut client: TcpStream, names: &[(&str, u16)], log: Seen) {
     let _ = up.join();
 }
 
+/// An HTTP `CONNECT` proxy granting every tunnel, a name of `names` to its
+/// loopback port; records each request head, up to its blank line.
+fn http_server(names: &[(&'static str, u16)]) -> (u16, Seen) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Seen::default();
+    let log = seen.clone();
+    let names = names.to_vec();
+
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let log = log.clone();
+            let names = names.clone();
+            thread::spawn(move || http_session(stream.unwrap(), &names, log));
+        }
+    });
+
+    (port, seen)
+}
+
+fn http_session(mut client: TcpStream, names: &[(&str, u16)], log: Seen) {
+    let mut head = Vec::new();
+    let mut byte = [0];
+
+    while !head.ends_with(b"\r\n\r\n") {
+        client.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+
+    let head = String::from_utf8(head).unwrap();
+    let authority = head.split(' ').nth(1).unwrap().to_owned();
+    log.lock().unwrap().push(head);
+
+    let (host, port) = authority.rsplit_once(':').unwrap();
+    let port: u16 = port.parse().unwrap();
+
+    let target = match names.iter().find(|(name, _)| *name == host) {
+        Some((_, port)) => TcpStream::connect(("127.0.0.1", *port)),
+        None => TcpStream::connect((host, port)),
+    };
+
+    let target = target.unwrap();
+    client
+        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        .unwrap();
+
+    let (mut up_from, mut up_to) = (client.try_clone().unwrap(), target.try_clone().unwrap());
+    let up = thread::spawn(move || {
+        let _ = std::io::copy(&mut up_from, &mut up_to);
+        let _ = up_to.shutdown(Shutdown::Write);
+    });
+
+    let (mut down_from, mut down_to) = (target, client);
+    let _ = std::io::copy(&mut down_from, &mut down_to);
+    let _ = down_to.shutdown(Shutdown::Write);
+    let _ = up.join();
+}
+
+fn http(port: u16, credentials: Option<(&str, &str)>) -> NetProxy {
+    let credentials = credentials.map(|(user, pass)| NetProxyCredentials {
+        user: user.into(),
+        pass: SecretString::from(pass),
+    });
+
+    NetProxy::Http(NetProxyServer {
+        host: String::from("127.0.0.1"),
+        port,
+        credentials,
+    })
+}
+
 /// A view whose profile 0 goes through `proxy`, with `tls`.
 fn view(proxy: NetProxy, tls: Tls) -> NetView {
     let mut view = NetView::default();
@@ -291,6 +363,26 @@ fn the_system_proxy_comes_from_the_env_module() {
     assert_eq!(*asked.lock().unwrap(), ["echo.test:7"]);
 }
 
+/// The proxy is asked the tunnel with the profile's credentials as Basic,
+/// and resolves the target's name itself.
+#[test]
+fn an_http_profile_tunnels_through_its_proxy() {
+    let (line, seen) = line_server();
+    let (proxy, asked) = http_server(&[("echo.test", line)]);
+    let view = view(http(proxy, Some(("test", "secret"))), Tls::default());
+    let mut app = real::App::new(&view);
+
+    let reply = app.run(|io| ping(io, tcp("echo.test", 7))).unwrap();
+
+    assert_eq!(reply, "echo: hello");
+    assert_eq!(*seen.lock().unwrap(), ["hello"]);
+    assert_eq!(
+        *asked.lock().unwrap(),
+        ["CONNECT echo.test:7 HTTP/1.1\r\nHost: echo.test:7\r\n\
+          Proxy-Authorization: Basic dGVzdDpzZWNyZXQ=\r\n\r\n"],
+    );
+}
+
 /// A TLS server for `localhost` signed by a CA of the run, greeting with
 /// the ALPN it negotiated; gives its port and the CA's directory.
 fn tls_server() -> (u16, TempDir) {
@@ -369,4 +461,34 @@ fn a_tls_profile_secures_the_tunnel_to_the_target() {
 
     assert_eq!(greeting.unwrap(), "* OK imap");
     assert_eq!(*asked.lock().unwrap(), [format!("localhost:{port}")]);
+}
+
+/// The same past an HTTP tunnel.
+#[test]
+fn a_tls_profile_secures_the_http_tunnel_to_the_target() {
+    let (port, ca) = tls_server();
+    let (proxy, asked) = http_server(&[]);
+    let tls = Tls {
+        provider: Some(TlsProvider::Rustls),
+        server: Some(TlsServer {
+            cert: ca.path().join("ca.pem"),
+        }),
+        ..Default::default()
+    };
+    let view = view(http(proxy, None), tls);
+    let mut app = real::App::new(&view);
+
+    let endpoint = NetEndpoint::Tls {
+        host: String::from("localhost"),
+        port,
+        alpn: vec![String::from("imap")],
+    };
+    let greeting = app.run(|io| async move {
+        let handle = io.connect(endpoint, NetProfile::default()).await?;
+        line(io, handle).await
+    });
+
+    assert_eq!(greeting.unwrap(), "* OK imap");
+    let asked = asked.lock().unwrap();
+    assert!(asked[0].starts_with(&format!("CONNECT localhost:{port} HTTP/1.1\r\n")));
 }

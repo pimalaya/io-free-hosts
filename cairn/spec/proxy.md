@@ -6,11 +6,11 @@ status: current
 
 # Proxy
 
-How a connection reaches its endpoint: directly, through a SOCKS5 tunnel, through an HTTP `CONNECT` tunnel once supported, or as the environment says. The decision is a coroutine, `net::connect::net_connect`, which every net module runs as the front of `NetConnect` (see net, "A connection decided by the front"): it reads the profile's proxy from the `NetView`, asks the environment through `EnvGet`, and asks a plain host to open the streams, run the handshakes and secure the tunnel. The host knows no proxy. The proxy shape, `NetProxy` with its URL parsing and `net_proxy_bypass`, is under `net` alone.
+How a connection reaches its endpoint: directly, through a SOCKS5 tunnel, through an HTTP `CONNECT` tunnel, or as the environment says. The decision is a coroutine, `net::connect::net_connect`, which every net module runs as the front of `NetConnect` (see net, "A connection decided by the front"): it reads the profile's proxy from the `NetView`, asks the environment through `EnvGet`, and asks a plain host to open the streams, run the handshakes and secure the tunnel. The host knows no proxy. The proxy shape, `NetProxy` with its URL parsing and `net_proxy_bypass`, is under `net` alone.
 
 ### Requirement: The route decided by a coroutine
 
-`net_connect` SHALL be runtime-free and bounded by io-free's `NetOpenIo` and `EnvGet` only, never by `NetConnect`, so a front asking the request it fronts fails to compile there. It SHALL open a Unix-domain endpoint itself, whatever the profile, and a TCP or TLS endpoint as the profile's proxy says: itself for `NetProxy::None`, through the proxy for `Socks5`, as the environment says for `System`. A profile the view lacks SHALL fail with `NetError::Failed` before anything is asked.
+`net_connect` SHALL be runtime-free and bounded by io-free's `NetOpenIo` and `EnvGet` only, never by `NetConnect`, so a front asking the request it fronts fails to compile there. It SHALL open a Unix-domain endpoint itself, whatever the profile, and a TCP or TLS endpoint as the profile's proxy says: itself for `NetProxy::None`, through the proxy for `Socks5` and `Http`, as the environment says for `System`. A profile the view lacks SHALL fail with `NetError::Failed` before anything is asked.
 
 #### Scenario: No proxy
 - GIVEN a profile whose proxy is `NetProxy::None`
@@ -44,18 +44,43 @@ Through a SOCKS5 proxy, `net_connect` SHALL open the proxy's TCP endpoint with t
 - WHEN a session connects through it
 - THEN the stream to the proxy is closed and the connect fails with `SOCKS5 handshake to imap.example.org:143 failed`
 
-### Requirement: HTTP CONNECT not supported yet
+### Requirement: An HTTP CONNECT tunnel
 
-A connection through `NetProxy::Http`, configured or read from the environment, SHALL fail with `NetProxyError::HttpUnsupported` before anything is opened, until io-http's `CONNECT` handshake is wired in.
+Through an HTTP proxy, `net_connect` SHALL open the proxy's TCP endpoint with the connection's profile, run io-http's `http11_connect` over it, the target in authority form, sending the profile's credentials as `Proxy-Authorization: Basic` when it has some, and, for an implicit TLS endpoint, upgrade the stream to TLS asking the target's name and ALPN. Any `2xx` SHALL open the tunnel. The tunnel SHALL start at the target's first byte: bytes the proxy relays past its answer's head reach the session through the read buffer. Credentials Basic cannot carry (a username holding a colon) SHALL fail with `NetProxyError::HttpCredentials` before the proxy is opened. A handshake or upgrade failing SHALL close the proxy's stream; a handshake failing, a non-`2xx` answer or a target that is not a name or an IP literal included, SHALL be `NetProxyError::HttpHandshake`, naming the target, except a timeout or an interruption of the host, answered as they came.
+
+#### Scenario: A greeting past the proxy's answer
+- GIVEN an HTTP proxy writing `200` and the target's greeting in one read
+- WHEN a session connects to `imap.example.org:143` through it and reads
+- THEN the proxy was asked `CONNECT imap.example.org:143 HTTP/1.1`, the session reads the greeting, and the host saw no further read
+
+#### Scenario: A proxy asking credentials
+- GIVEN an HTTP proxy with user `test` and password `secret`
+- WHEN a session connects through it
+- THEN the request carries `Proxy-Authorization: Basic dGVzdDpzZWNyZXQ=`, and with a wrong password the connect fails with the proxy's status, 407
+
+#### Scenario: A tunnel refused
+- GIVEN an HTTP proxy answering `407`
+- WHEN a session connects to `imap.example.org:143` through it
+- THEN the stream to the proxy is closed and the connect fails with `HTTP proxy tunnel to imap.example.org:143 failed: HTTP CONNECT failed: proxy refused the tunnel with status 407`
 
 ### Requirement: The system's proxy
 
-For `NetProxy::System`, the default, `net_connect` SHALL read the environment through `EnvGet` at each connection, so the decision sees the target: a target that the bypass rule sends direct (see "Bypass") SHALL open directly; else the first of `all_proxy` and `ALL_PROXY` set SHALL name the proxy, an empty value counting as unset, and none set SHALL go direct. The first variable set SHALL be the only one read: a value that is not a proxy URL SHALL fail the connection, never fall through to the next variable or to a direct connection, its error naming the variable as spelled. A value that is not valid Unicode reads as unset, as io-free's `EnvGet` answers it. `https_proxy` and `HTTPS_PROXY` are not read.
+For `NetProxy::System`, the default, `net_connect` SHALL read the environment through `EnvGet` at each connection, so the decision sees the target: a target that the bypass rule sends direct (see "Bypass") SHALL open directly; else the first variable set of a list SHALL name the proxy, an empty value counting as unset, and none set SHALL go direct. The list SHALL be `https_proxy`, `HTTPS_PROXY`, `all_proxy`, `ALL_PROXY` for an HTTPS target, an implicit TLS endpoint whose ALPN offers `http/1.0`, `http/1.1` or `h2`, and `all_proxy`, `ALL_PROXY` for any other: the scheme's variable before `all_proxy`, as curl reads them, and never for a protocol it does not name. `http_proxy` SHALL NOT be read: a plain TCP endpoint carries no sign that it is HTTP. The first variable set SHALL be the only one read: a value that is not a proxy URL SHALL fail the connection, never fall through to the next variable or to a direct connection, its error naming the variable as spelled. A value that is not valid Unicode reads as unset, as io-free's `EnvGet` answers it.
 
 #### Scenario: The proxy of the environment
 - GIVEN `ALL_PROXY=socks5h://proxy.test:1080`
 - WHEN a session connects to `imap.example.org`
 - THEN the env module is asked `no_proxy`, `NO_PROXY`, `all_proxy` and `ALL_PROXY`, and the host opens `proxy.test:1080`
+
+#### Scenario: An HTTPS target
+- GIVEN `HTTPS_PROXY=http://proxy.test:3128` and `all_proxy` set
+- WHEN a session connects to `dav.example.org:443` over implicit TLS offering `http/1.1`
+- THEN the env module is asked `no_proxy`, `NO_PROXY`, `https_proxy` and `HTTPS_PROXY`, and the host opens `proxy.test:3128`
+
+#### Scenario: A target that is not HTTPS
+- GIVEN `https_proxy=http://proxy.test:3128` alone
+- WHEN a session connects to `imap.example.org`, plain or over implicit TLS offering `imap`
+- THEN `https_proxy` is never asked and the host opens the target directly
 
 #### Scenario: A malformed variable
 - GIVEN `all_proxy=htp://alice:secret@proxy.test` and `ALL_PROXY=socks5://proxy.test`

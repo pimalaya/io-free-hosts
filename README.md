@@ -20,7 +20,7 @@ This crate was named pimalaya-stream up to 0.4.x, which stays on crates.io with 
 ## Features
 
 - **Network** (`net`): TCP, Unix-domain and TLS streams as a client or a server, and UDP sockets, from your settings.
-- **Proxies**: SOCKS5 per profile, or the environment's `ALL_PROXY` and `NO_PROXY`, TLS still ending at the server.
+- **Proxies**: SOCKS5 or HTTP `CONNECT` per profile, or the environment's `ALL_PROXY`, `HTTPS_PROXY` (HTTPS targets only) and `NO_PROXY`, TLS still ending at the server.
 - **TLS**: Rustls (`rustls-ring`, `rustls-aws`) or Native TLS (`native-tls`), mutual TLS, a pinned server certificate.
 - **System** (`env`, `fs`, `process`, `time`, `random`): environment, files and locks, programs, clock, random bytes.
 - **Notifications** (`notify-dbus`, `notify-zbus`): desktop notifications over libdbus or zbus, blocking or async.

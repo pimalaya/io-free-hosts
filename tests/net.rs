@@ -949,6 +949,63 @@ fn native_tls_accepts_the_same_way() {
     assert_eq!(line, "echo ping\r\n");
 }
 
+/// A server coroutine run on a catalogue: its `NetTlsAccept` reaches the net
+/// module with its streams, which presents the view's certificate.
+#[cfg(feature = "env")]
+#[test]
+fn a_server_coroutine_accepts_tls_through_the_net_module() {
+    use io_free::{io::Io, net::NetIo, run::Run};
+
+    io_free::app! {
+        net: io_free_hosts::net::std;
+        env: io_free_hosts::env::std;
+    }
+
+    async fn echo<V: NetIo + io_free::vocab::Yields<io_free::net::tls::NetTlsAccept>>(
+        io: Io<V>,
+        handle: Handle,
+    ) -> Result<(), NetError> {
+        io.tls_accept(handle, vec!["smtp".into()]).await?;
+
+        let line = io
+            .read_until(handle, |mut view| {
+                let end = view.data().iter().position(|byte| *byte == b'\n')?;
+                let line = view.data()[..=end].to_vec();
+                view.consume(end + 1);
+                Some(line)
+            })
+            .await?;
+
+        io.write(handle, &[b"echo ", &line]).await
+    }
+
+    let pki = pki("accept-app");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let view = NetView {
+        tls_accept: Some(TlsAccept {
+            provider: Some(TlsProvider::Rustls),
+            crypto: None,
+            cert: pki.cert.clone(),
+            key: pki.key.clone(),
+        }),
+        ..NetView::default()
+    };
+
+    let server = thread::spawn(move || {
+        let mut app = App::new(&view);
+        let (tcp, _) = listener.accept().unwrap();
+        let handle = app.modules.net.attach(tcp).unwrap();
+        app.run(|io| echo(io, handle))
+    });
+
+    let (alpn, line) = rustls_client(&pki, port);
+
+    assert_eq!(alpn, b"smtp");
+    assert_eq!(line, "echo ping\r\n");
+    server.join().unwrap().unwrap();
+}
+
 #[test]
 fn an_accept_without_a_certificate_is_refused() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
