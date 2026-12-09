@@ -1,12 +1,12 @@
 //! # Random
 //!
 //! [`RandomHost`], the random module of an application's catalogue,
-//! answering io-free's [`RandomBytes`] from the operating system's secure
-//! source. It needs no runtime.
+//! blocking or asynchronous, answering io-free's [`RandomBytes`] from the
+//! operating system's secure source. It needs no runtime.
 
 use getrandom::fill;
 use io_free::{
-    app::{self, Serve},
+    app::{self, Serve, ServeAsync},
     buffer::HostBuffers,
     pump::Answer,
     random::{RandomBytes, RandomError},
@@ -49,7 +49,15 @@ impl<V: Yields<RandomBytes>> Serve<RandomBytes, V> for RandomHost {
     }
 }
 
-/// The module `app!` reads.
+/// Serves [`RandomBytes`] as [`Serve`] does: the operating system's source
+/// answers at once, so any runtime takes it.
+impl<V: Yields<RandomBytes>> ServeAsync<RandomBytes, V> for RandomHost {
+    async fn serve<B: HostBuffers>(&mut self, len: usize, answer: Answer<'_, V, B>) {
+        answer.reply(V::reply(self.bytes(len)));
+    }
+}
+
+/// The module `app!` and `app_async!` read.
 pub type Module<'a> = RandomHost;
 
 /// Its slot.

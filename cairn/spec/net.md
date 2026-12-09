@@ -72,6 +72,13 @@ Under the `net` and `std` features, `NetHostStd` SHALL answer the io-free networ
 
 `NetHostStd` SHALL hold one TLS configuration per profile of its view (`NetView::profiles`, profile 0 alone with the default TLS in `NetView::default`). Each profile also names its proxy (see proxy), which the host never reads: the front decides the route, the host opens what it is asked. A connection over implicit TLS SHALL be secured with its profile's TLS; a STARTTLS upgrade, and the upgrade past a tunnel, SHALL use the TLS of the profile its stream was opened with. A connection naming a profile the host does not hold SHALL fail. Under rustls, the handshakes of one profile share one configuration per ALPN list (see tls, "One rustls configuration per profile").
 
+`NetHostStd::profile_add` SHALL add a profile and its settings (`NetProfileView`) to a host already built, for a connection whose settings are known late: its TLS secures its streams as a profile of the view does, the front reads its proxy, and its deadlines apply. A profile the host holds, of the view or added before, SHALL be refused with `NetProfileAddError::Exists`, its settings kept: no setting the host was built with is ever replaced. The host SHALL take its own copy of a shared view, so the configuration it was built from does not change.
+
+#### Scenario: A profile added to a built App
+- GIVEN an App whose view holds profile 0 alone
+- WHEN profile 1 is added with a SOCKS5 proxy, then added again
+- THEN the second add is refused, a connection of profile 1 tunnels through that proxy, and the configuration still holds profile 0 alone
+
 #### Scenario: Two trusts on one host
 - GIVEN a host whose profile 0 trusts the system roots and whose profile 1 trusts a private CA
 - WHEN it connects to a server holding a certificate of that CA, once with each profile
@@ -92,7 +99,7 @@ Under the `net` and `std` features, `NetHostStd` SHALL answer the io-free networ
 
 ### Requirement: Connect and write deadlines
 
-`NetHostStd` SHALL hold a connect timeout and a write timeout, `NetView::connect_timeout` and `NetView::write_timeout`, both `None` by default, for every profile setting none of its own (see "Deadlines per profile"). Under a connect timeout, each socket operation of opening a stream SHALL wait that long at most: the TCP connect to each address the name resolves to and the TLS handshake of an implicit TLS endpoint, of `tls_upgrade` and of `tls_accept`, under each TLS provider. Those timeouts SHALL NOT bound a later request, each setting the timeout it wants (see "Socket timeouts set only when they change"). Under a write timeout, each socket write of `write` SHALL wait that long at most, and a write timing out SHALL drop its stream. Under rustls, the records a session sends while `read` reads (an alert refusing a TLS 1.2 renegotiation) SHALL wait the write timeout too, a write failing there dropping the stream; rustls holds a key update back for the next write. Under native-tls the platform library decides what a read sends, each such write waiting the write timeout too, one timing out being a socket not ready to the read. A timeout passing SHALL answer `NetError::TimedOut`, and a zero timeout SHALL stand for the shortest a socket takes. Without timeouts, connects and writes SHALL wait as long as the peer takes. The connect timeout bounds each address apart, so a name resolving to several addresses may take it once per address. The name resolution and the connect of a Unix-domain socket are not bounded, std offering no timeout for either: only the system resolver's own timeouts end a resolution.
+`NetHostStd` SHALL hold a connect timeout and a write timeout, `NetView::connect_timeout` and `NetView::write_timeout`, both `None` by default, for every profile setting none of its own (see "Deadlines per profile"). Under a connect timeout, each socket operation of opening a stream SHALL wait that long at most: the TCP connect to each address the name resolves to and the TLS handshake of an implicit TLS endpoint, of `tls_upgrade` and of `tls_accept`, under each TLS provider. Without a connect timeout, each socket operation of the handshake of `tls_upgrade` and of `tls_accept` SHALL wait the read timeout at most, as a STARTTLS handshake of pimalaya-stream's `Stream` did under the read timeout its socket carried; the TCP connect and the handshake of an implicit TLS endpoint are then unbounded. Those timeouts SHALL NOT bound a later request, each setting the timeout it wants (see "Socket timeouts set only when they change"). Under a write timeout, each socket write of `write` SHALL wait that long at most, and a write timing out SHALL drop its stream. Under rustls, the records a session sends while `read` reads (an alert refusing a TLS 1.2 renegotiation) SHALL wait the write timeout too, a write failing there dropping the stream; rustls holds a key update back for the next write. Under native-tls the platform library decides what a read sends, each such write waiting the write timeout too, one timing out being a socket not ready to the read. A timeout passing SHALL answer `NetError::TimedOut`, and a zero timeout SHALL stand for the shortest a socket takes. Without timeouts, connects and writes SHALL wait as long as the peer takes. The connect timeout bounds each address apart, so a name resolving to several addresses may take it once per address. The name resolution and the connect of a Unix-domain socket are not bounded, std offering no timeout for either: only the system resolver's own timeouts end a resolution.
 
 #### Scenario: A server that never answers the ClientHello
 - GIVEN a host with a connect timeout of 100 ms
@@ -114,9 +121,14 @@ Under the `net` and `std` features, `NetHostStd` SHALL answer the io-free networ
 - WHEN its stream is read with no timeout and the reply comes 300 ms later
 - THEN the read gets the reply
 
+#### Scenario: A STARTTLS peer that never answers, no connect timeout
+- GIVEN a host with a read timeout of 100 ms and no connect timeout
+- WHEN it upgrades a stream whose peer answered `STARTTLS` then sends nothing, or accepts TLS on a stream whose client sends nothing
+- THEN the upgrade or the accept answers `TimedOut` within seconds
+
 ### Requirement: Read deadline
 
-`NetHostStd` SHALL hold a read timeout, `NetView::read_timeout`, `None` by default, for every profile setting none of its own (see "Deadlines per profile"). A read asking no timeout, through `read` or the module's `serve`, SHALL take it: each socket read SHALL wait that long at most, then answer `NetError::TimedOut`. A read asking a timeout SHALL keep its own, a zero one still reading without blocking. A zero read timeout SHALL stand for the shortest a socket takes. Without it, a read asking none SHALL wait as long as the peer takes.
+`NetHostStd` SHALL hold a read timeout, `NetView::read_timeout`, `None` by default, for every profile setting none of its own (see "Deadlines per profile"). A read asking no timeout, through `read` or the module's `serve`, SHALL take it: each socket read SHALL wait that long at most, then answer `NetError::TimedOut`. A read asking a timeout SHALL keep its own, a zero one still reading without blocking. Without a connect timeout, it SHALL also bound the handshakes of `tls_upgrade` and `tls_accept` (see "Connect and write deadlines"). A zero read timeout SHALL stand for the shortest a socket takes. Without it, a read asking none SHALL wait as long as the peer takes.
 
 #### Scenario: A silent server
 - GIVEN a host with a read timeout of 100 ms and a stream whose peer sends nothing
@@ -130,7 +142,7 @@ Under the `net` and `std` features, `NetHostStd` SHALL answer the io-free networ
 
 ### Requirement: Deadlines per profile
 
-A profile MAY replace the view's deadlines for the streams opened with it: `NetProfileView::connect_timeout`, `read_timeout` and `write_timeout`, each `None` by default, taking the view's. `NetHostStd` SHALL apply the timeouts of the profile a stream was opened with: the connect timeout to its connect and to the handshakes of `tls_upgrade` and `tls_accept`, the read timeout to a read asking none, the write timeout to its writes and to the records a TLS read sends. A stream attached is of profile 0, taking the view's timeouts when the view holds no profile 0. Since `None` takes the view's, a profile cannot wait for ever under a view's timeout. A profile setting none SHALL behave exactly as the view's deadlines say.
+A profile MAY replace the view's deadlines for the streams opened with it: `NetProfileView::connect_timeout`, `read_timeout` and `write_timeout`, each `None` by default, taking the view's. `NetHostStd` SHALL apply the timeouts of the profile a stream was opened with: the connect timeout to its connect and to the handshakes of `tls_upgrade` and `tls_accept`, the read timeout to a read asking none and, without a connect timeout, to those handshakes, the write timeout to its writes and to the records a TLS read sends. A stream attached is of profile 0, taking the view's timeouts when the view holds no profile 0. Since `None` takes the view's, a profile cannot wait for ever under a view's timeout. A profile setting none SHALL behave exactly as the view's deadlines say.
 
 #### Scenario: Two read deadlines on one host
 - GIVEN a host with a read timeout of 60 s, whose profile 1 sets its own of 100 ms
@@ -150,7 +162,7 @@ A profile MAY replace the view's deadlines for the streams opened with it: `NetP
 
 A socket operation of `NetHostStd` that a signal interrupted (`io::ErrorKind::Interrupted`) SHALL run again: the reads of plain, rustls and native-tls streams, the writes and flushes of plain and rustls streams, each step of a rustls handshake.
 
-A read under a timeout, the one it asks or the host's, SHALL take a monotonic deadline at its start, shared by every socket read of the request. A socket answering not ready (`WouldBlock` or `TimedOut`) before that deadline SHALL be read again for the time left, after a pause of 1 ms doubling up to 250 ms and never longer than the time left; at or past the deadline the read SHALL answer `NetError::TimedOut`. Under a write timeout each socket write and flush of a plain or rustls stream, and under a connect timeout each step of a rustls handshake, SHALL take its own deadline the same way, so a write that progresses never runs out. No byte SHALL be sent twice: a plain write resumes after the bytes its socket took, and a rustls session keeps the records it has not sent.
+A read under a timeout, the one it asks or the host's, SHALL take a monotonic deadline at its start, shared by every socket read of the request. A socket answering not ready (`WouldBlock` or `TimedOut`) before that deadline SHALL be read again for the time left, after a pause of 1 ms doubling up to 250 ms and never longer than the time left; at or past the deadline the read SHALL answer `NetError::TimedOut`. Under a write timeout each socket write and flush of a plain or rustls stream, and under the deadline of a handshake (its connect timeout, or the read timeout of an upgrade or an accept) each step of a rustls handshake, SHALL take its own deadline the same way, so a write that progresses never runs out. No byte SHALL be sent twice: a plain write resumes after the bytes its socket took, and a rustls session keeps the records it has not sent.
 
 Without a timeout a socket not ready SHALL NOT be asked again, its failure answered as it came; a zero-timeout read SHALL answer `NetError::TimedOut` at once.
 
@@ -192,7 +204,7 @@ A native-tls write SHALL NOT be run again on a socket not ready: native-tls docu
 
 ### Requirement: TLS accepted as the server
 
-The view's `NetView::tls_accept` SHALL give the host the certificate chain and key it presents when it accepts TLS (`TlsAccept`, see tls), `None` by default. `NetHostStd::tls_accept` SHALL run the server side of the handshake over a plain TCP stream with the provider `TlsAccept` picks, accepting the ALPN list its request names, under the connect timeout, and keep the stream's handle. Without a certificate it SHALL fail with `NetError::Failed` over an `io::Error` of kind `Unsupported`, the stream left plain; a stream that is not plain TCP SHALL be refused as `tls_upgrade` refuses it.
+The view's `NetView::tls_accept` SHALL give the host the certificate chain and key it presents when it accepts TLS (`TlsAccept`, see tls), `None` by default. `NetHostStd::tls_accept` SHALL run the server side of the handshake over a plain TCP stream with the provider `TlsAccept` picks, accepting the ALPN list its request names, under the connect timeout, else the read timeout, and keep the stream's handle. Without a certificate it SHALL fail with `NetError::Failed` over an `io::Error` of kind `Unsupported`, the stream left plain; a stream that is not plain TCP SHALL be refused as `tls_upgrade` refuses it.
 
 #### Scenario: STARTTLS on a server
 - GIVEN a host holding a certificate for `localhost` and a stream it attached from a listener

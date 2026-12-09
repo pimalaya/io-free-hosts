@@ -24,10 +24,12 @@ pub struct NetView {
     /// The settings of each profile: a connection naming another fails.
     pub profiles: BTreeMap<NetProfile, NetProfileView>,
     /// Bounds each socket operation of opening a stream: the TCP connect
-    /// to each address and the TLS handshake. `None` waits for ever.
+    /// to each address and the TLS handshakes, an upgrade's and an
+    /// accept's included. `None` waits for ever.
     pub connect_timeout: Option<Duration>,
-    /// Bounds each socket read of a read asking no timeout. `None` waits
-    /// for ever.
+    /// Bounds each socket read of a read asking no timeout, and, without a
+    /// connect timeout, the handshake of an upgrade or an accept. `None`
+    /// waits for ever.
     pub read_timeout: Option<Duration>,
     /// Bounds each socket write; a write timing out drops its stream.
     /// `None` waits for ever.

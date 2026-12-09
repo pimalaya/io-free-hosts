@@ -26,7 +26,8 @@ impl NetHostStd {
     ///
     /// `host` is the name asked, whatever the stream connected to: through
     /// a proxy, the target's. A stream attached names no host and is
-    /// refused. The connect timeout of its profile bounds the handshake.
+    /// refused. The connect timeout of its profile bounds the handshake,
+    /// else its read timeout.
     pub fn tls_upgrade(
         &mut self,
         handle: Handle,
@@ -35,7 +36,7 @@ impl NetHostStd {
     ) -> Result<(), NetError> {
         let i = self.index(handle)?;
         let deadlines = self.deadlines(self.streams[i].profile);
-        let timeout = deadlines.connect.map(socket_timeout);
+        let timeout = deadlines.handshake().map(socket_timeout);
         let stream = &mut self.streams[i];
         let settings = settings(&mut self.profiles, stream.profile)?;
 
@@ -64,11 +65,12 @@ impl NetHostStd {
     /// view's certificate (`NetView::tls_accept`) and accepting `alpn`.
     ///
     /// Without a certificate it fails as [`io::ErrorKind::Unsupported`].
-    /// The connect timeout of its profile bounds the handshake.
+    /// The connect timeout of its profile bounds the handshake, else its
+    /// read timeout.
     pub fn tls_accept(&mut self, handle: Handle, alpn: Vec<String>) -> Result<(), NetError> {
         let i = self.index(handle)?;
         let deadlines = self.deadlines(self.streams[i].profile);
-        let timeout = deadlines.connect.map(socket_timeout);
+        let timeout = deadlines.handshake().map(socket_timeout);
 
         let Some(accept) = &mut self.accept else {
             let err = "No server certificate to accept TLS with";

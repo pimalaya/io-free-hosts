@@ -59,3 +59,26 @@ fn a_coroutine_is_answered_by_the_host() {
     assert!(none.is_empty());
     assert_ne!(nonce, other);
 }
+
+/// The same host named in an `app_async!` catalogue.
+mod asynchronous {
+    use io_free::{app_async, random::RandomError, run::RunAsync};
+
+    app_async! {
+        random: io_free_hosts::random;
+    }
+
+    #[test]
+    fn an_async_coroutine_is_answered_by_the_host() {
+        let mut app = App::new(&());
+        let drawn = app.run(|io| async move {
+            let nonce = io.random_bytes(18).await?;
+            let none = io.random_bytes(0).await?;
+            Ok::<_, RandomError>((nonce, none))
+        });
+
+        let (nonce, none) = async_io::block_on(drawn).unwrap();
+        assert_eq!(nonce.len(), 18);
+        assert!(none.is_empty());
+    }
+}

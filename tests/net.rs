@@ -656,6 +656,62 @@ fn a_starttls_upgrade_against_a_silent_peer_fails_within_the_deadline() {
     assert!(matches!(upgraded, Err(NetError::TimedOut)), "{upgraded:?}");
 }
 
+/// Without a connect timeout, an upgrade waits the read timeout, as
+/// pimalaya-stream's STARTTLS did.
+#[test]
+fn a_starttls_upgrade_without_a_connect_deadline_waits_the_read_one() {
+    let port = serve_silent(true);
+
+    let (upgraded, _) = within(move || {
+        let tls = Tls {
+            provider: Some(TlsProvider::Rustls),
+            ..Default::default()
+        };
+        let mut host = host_of(NetView {
+            read_timeout: Some(NET_DEADLINE),
+            ..tls_view(tls)
+        });
+        let endpoint = NetEndpoint::Tcp {
+            host: "localhost".into(),
+            port,
+        };
+        let handle = host.connect(endpoint, NetProfile::default()).unwrap();
+        host.write(handle, b"STARTTLS\r\n").unwrap();
+        assert_eq!(read_line(&mut host, handle), "220 Go\r\n");
+        host.tls_upgrade(handle, "localhost", vec!["smtp".into()])
+    });
+
+    assert!(matches!(upgraded, Err(NetError::TimedOut)), "{upgraded:?}");
+}
+
+/// Without a connect timeout, an accept waits the read timeout too.
+#[test]
+fn a_tls_accept_without_a_connect_deadline_waits_the_read_one() {
+    let pki = pki("accept-deadline");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (tcp, _) = listener.accept().unwrap();
+    let accept = TlsAccept {
+        provider: Some(TlsProvider::Rustls),
+        crypto: None,
+        cert: pki.cert.clone(),
+        key: pki.key.clone(),
+    };
+
+    let (accepted, _) = within(move || {
+        let mut host = host_of(NetView {
+            read_timeout: Some(NET_DEADLINE),
+            tls_accept: Some(accept),
+            ..NetView::default()
+        });
+        let handle = host.attach(tcp).unwrap();
+        host.tls_accept(handle, vec!["smtp".into()])
+    });
+
+    assert!(matches!(accepted, Err(NetError::TimedOut)), "{accepted:?}");
+    drop(client);
+}
+
 #[test]
 fn a_peer_not_reading_fails_a_large_write_within_the_deadline() {
     let port = serve_silent(false);

@@ -24,4 +24,9 @@ Under the `random` feature, `RandomHost` SHALL serve `RandomBytes` with exactly 
 
 ### Requirement: A catalogue module
 
-`random` SHALL export `Module<'a>`, naming `RandomHost`, and `Slot`, naming io-free's `slot::Random`, the module needing no runtime: an application names it `random: io_free_hosts::random;`. It SHALL be built from nothing.
+`random` SHALL export `Module<'a>`, naming `RandomHost`, and `Slot`, naming io-free's `slot::Random`, the module needing no runtime: an application names it `random: io_free_hosts::random;`. It SHALL be built from nothing. `RandomHost` SHALL implement io-free's `ServeAsync` as well as `Serve`, answering the same way, so an `app_async!` catalogue names it too, under any runtime.
+
+#### Scenario: An asynchronous catalogue
+- GIVEN an `app_async!` catalogue naming `io_free_hosts::random`
+- WHEN a coroutine asks 18 random bytes, then none
+- THEN it gets 18 bytes, then an empty reply

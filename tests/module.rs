@@ -26,6 +26,7 @@ use io_free::{
 use io_free_hosts::{
     net::{
         proxy::{NetProxy, NetProxyCredentials, NetProxyServer},
+        std::NetProfileAddError,
         view::{NetProfileView, NetView},
     },
     tls::{Tls, TlsProvider, TlsServer},
@@ -304,7 +305,16 @@ fn socks5(port: u16) -> NetProxy {
 
 /// Connects to `endpoint`, says `hello`, and reads the reply line.
 async fn ping<V: NetIo>(io: Io<V>, endpoint: NetEndpoint) -> Result<String, NetError> {
-    let handle = io.connect(endpoint, NetProfile::default()).await?;
+    ping_as(io, endpoint, NetProfile::default()).await
+}
+
+/// [`ping`] with `profile`.
+async fn ping_as<V: NetIo>(
+    io: Io<V>,
+    endpoint: NetEndpoint,
+    profile: NetProfile,
+) -> Result<String, NetError> {
+    let handle = io.connect(endpoint, profile).await?;
     io.write(handle, &[b"hello\n"]).await?;
     let reply = line(io, handle).await?;
     io.close(handle).await?;
@@ -352,6 +362,56 @@ fn a_socks5_profile_tunnels_through_its_proxy() {
     assert_eq!(reply, "echo: hello");
     assert_eq!(*seen.lock().unwrap(), ["hello"]);
     assert_eq!(*asked.lock().unwrap(), [format!("127.0.0.1:{line}")]);
+}
+
+/// A profile added once the App is built connects through its own proxy,
+/// the configuration left as it was; added again, it is refused and kept.
+#[test]
+fn a_profile_added_to_a_built_app_connects_through_its_proxy() {
+    let (line, seen) = line_server();
+    let (proxy, asked) = socks5_server(&[]);
+    let config = view(NetProxy::None, Tls::default());
+    let mut app = real::App::new(&config);
+    let late = NetProfile(1);
+
+    let unknown = app.run(|io| ping_as(io, tcp("127.0.0.1", line), late));
+    assert!(matches!(unknown, Err(NetError::Failed(_))), "{unknown:?}");
+
+    let settings = NetProfileView {
+        proxy: socks5(proxy),
+        ..Default::default()
+    };
+    app.modules.net.profile_add(late, settings).unwrap();
+
+    let again = app.modules.net.profile_add(late, NetProfileView::default());
+    assert_eq!(again, Err(NetProfileAddError::Exists(late)));
+
+    let reply = app.run(|io| ping_as(io, tcp("127.0.0.1", line), late));
+    assert_eq!(reply.unwrap(), "echo: hello");
+    assert_eq!(*seen.lock().unwrap(), ["hello"]);
+    assert_eq!(*asked.lock().unwrap(), [format!("127.0.0.1:{line}")]);
+    assert!(!config.net.profiles.contains_key(&late));
+}
+
+/// A profile of the view cannot be added again, its settings kept.
+#[test]
+fn a_profile_of_the_view_is_refused() {
+    let (line, seen) = line_server();
+    let (proxy, _) = socks5_server(&[]);
+    let config = view(NetProxy::None, Tls::default());
+    let mut app = real::App::new(&config);
+    let profile = NetProfile::default();
+
+    let settings = NetProfileView {
+        proxy: socks5(proxy),
+        ..Default::default()
+    };
+    let refused = app.modules.net.profile_add(profile, settings);
+    assert_eq!(refused, Err(NetProfileAddError::Exists(profile)));
+
+    let reply = app.run(|io| ping(io, tcp("127.0.0.1", line))).unwrap();
+    assert_eq!(reply, "echo: hello");
+    assert_eq!(*seen.lock().unwrap(), ["hello"]);
 }
 
 /// The proxy resolves the target's name: one only it knows still connects.

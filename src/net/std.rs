@@ -19,7 +19,9 @@ mod socket;
 mod tls;
 mod transport;
 
-use std::{collections::BTreeMap, future::Future, io, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap, error::Error, fmt, future::Future, io, sync::Arc, time::Duration,
+};
 
 use io_free::{
     app::{self, Serve},
@@ -48,7 +50,7 @@ use crate::{
             tls::NetAccept,
             transport::NetTransport,
         },
-        view::NetView,
+        view::{NetProfileView, NetView},
     },
     tls::Tls,
 };
@@ -80,15 +82,7 @@ impl NetHostStd {
         let profiles: BTreeMap<_, _> = view
             .profiles
             .iter()
-            .map(|(profile, settings)| {
-                let settings = NetSettings {
-                    tls: settings.tls.clone(),
-                    #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
-                    rustls: BTreeMap::new(),
-                };
-
-                (*profile, settings)
-            })
+            .map(|(profile, settings)| (*profile, NetSettings::new(settings.tls.clone())))
             .collect();
 
         let accept = view.tls_accept.clone().map(|tls| NetAccept {
@@ -105,6 +99,33 @@ impl NetHostStd {
             datagrams: Vec::new(),
             next: 0,
         }
+    }
+
+    /// Adds `profile` with `settings` to a host already built, for a
+    /// connection whose settings are known late.
+    ///
+    /// A profile the host holds is refused, its settings kept. The host
+    /// takes its own copy of the view when it is shared, so the
+    /// configuration it was built from does not change. The profile is
+    /// secured as those of the view are.
+    pub fn profile_add(
+        &mut self,
+        profile: NetProfile,
+        settings: NetProfileView,
+    ) -> Result<(), NetProfileAddError> {
+        if self.profiles.contains_key(&profile) {
+            return Err(NetProfileAddError::Exists(profile));
+        }
+
+        debug!("add network profile {}", profile.0);
+
+        let own = NetSettings::new(settings.tls.clone());
+        self.profiles.insert(profile, own);
+        Arc::make_mut(&mut self.view)
+            .profiles
+            .insert(profile, settings);
+
+        Ok(())
     }
 
     /// Reads into `spare`, deciphering when the stream is secured.
@@ -320,12 +341,50 @@ struct NetSettings {
     rustls: BTreeMap<Vec<String>, Arc<rustls::ClientConfig>>,
 }
 
+impl NetSettings {
+    /// The settings securing streams with `tls`, no rustls configuration
+    /// built yet.
+    fn new(tls: Tls) -> Self {
+        Self {
+            tls,
+            #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
+            rustls: BTreeMap::new(),
+        }
+    }
+}
+
+/// Why a profile could not be added to a [`NetHostStd`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NetProfileAddError {
+    /// The host holds the profile already, its settings kept.
+    Exists(NetProfile),
+}
+
+impl fmt::Display for NetProfileAddError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exists(profile) => write!(f, "Network profile {} already exists", profile.0),
+        }
+    }
+}
+
+impl Error for NetProfileAddError {}
+
 /// The connect, read and write timeouts of the streams of one profile.
 #[derive(Clone, Copy, Debug)]
 struct NetDeadlines {
     connect: Option<Duration>,
     read: Option<Duration>,
     write: Option<Duration>,
+}
+
+impl NetDeadlines {
+    /// The deadline of a handshake on an open stream, an upgrade or an
+    /// accept: the connect timeout, else the read timeout, under which
+    /// pimalaya-stream ran a STARTTLS handshake.
+    fn handshake(&self) -> Option<Duration> {
+        self.connect.or(self.read)
+    }
 }
 
 /// A stream: its transport, the host it connected to (none for a stream
