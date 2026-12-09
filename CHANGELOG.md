@@ -12,7 +12,7 @@ First release under the name io-free-hosts. Up to 0.4.1 this crate was [pimalaya
 ### Added
 
 - Added the `std` runtime feature. A module exists where a capability feature (`net`, `env`, `fs`, `process`, `time`) meets a runtime, under the runtime's submodule; `random` needs no runtime. The default is `std`, `env` and `rustls-ring`.
-- Added the catalogue modules of io-free's `app!`: each host implements io-free's `Module` and `Serve` for what it serves, and its Rust module exports `Module<'a>` and `Slot` (`net::std`, `env::std`, `fs::std`, `process::std`, `time::std`, `random`, `notify::dbus`, `notify::zbus`).
+- Added the catalogue modules of io-free's `app!`: each host implements io-free's `Module` and `Serve` for what it serves, and its Rust module exports `Module<'a>` and `Slot` (`net::std`, `env::std`, `fs::std`, `process::std`, `time::std`, `random`, `notify::dbus`, `notify::zbus`, `notify::rust`).
 - Added `net::view::NetView`, the network settings a net module is built from: profiles keyed by `NetProfile` with their TLS and proxy, the connect, read and write timeouts, and the server certificate.
 - Added per-profile deadlines: `NetProfileView::connect_timeout`, `read_timeout` and `write_timeout` replace the view's for the streams of that profile, `None` (the default) taking the view's.
 - Added `net::connect::net_connect`, the coroutine the net module answers `NetConnect` with: direct, through a SOCKS5 proxy (io-socks) or an HTTP `CONNECT` proxy (io-http, Basic credentials) then TLS to the target, or through the environment's proxy read with `EnvGet` (`no_proxy`, `NO_PROXY`, then `https_proxy`, `HTTPS_PROXY` for an HTTPS target, one whose ALPN offers `http/1.0`, `http/1.1` or `h2`, then `all_proxy`, `ALL_PROXY`).
@@ -21,6 +21,7 @@ First release under the name io-free-hosts. Up to 0.4.1 this crate was [pimalaya
 - Added io-free's whole `Net` group to `net::std`, served as one module: streams, `NetTlsAccept` from the view's server certificate, datagram sockets in the same handle table, and `NetWait` refused.
 - Added the `env` feature and `env::std::EnvHostStd`, reading the process's environment.
 - Added the `notify-dbus` (libdbus, built from source with `vendored`) and `notify-zbus` (blocking and asynchronous) features and their notify modules, answering `NotifySendError::Unavailable` when no notification service answers.
+- Added the `notify-rust` feature and `notify::rust`, the blocking notify module over notify-rust for the native notification centres of macOS and Windows, built on those platforms only; every notify-rust error is `NotifySendError::Failed`.
 
 ### Changed
 

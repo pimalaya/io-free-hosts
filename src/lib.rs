@@ -23,8 +23,8 @@
 //! `ServeAsync`) for what it serves: [`net`], [`env`](mod@env), [`fs`],
 //! [`process`], [`time`] and [`random`], each behind its feature, the
 //! blocking ones in the `std` runtime submodule; [`notify`] behind one
-//! feature per D-Bus library. An application overrides one by naming its
-//! own module instead.
+//! feature per D-Bus library, and `notify-rust` for macOS and Windows. An
+//! application overrides one by naming its own module instead.
 //!
 //! `App::new(&config)` builds each module from its view of the
 //! configuration: the net module from a [`net::view::NetView`], the
@@ -48,7 +48,14 @@ pub mod env;
 pub mod fs;
 #[cfg(feature = "net")]
 pub mod net;
-#[cfg(any(feature = "notify-dbus", feature = "notify-zbus"))]
+#[cfg(any(
+    feature = "notify-dbus",
+    feature = "notify-zbus",
+    all(
+        feature = "notify-rust",
+        any(target_os = "macos", target_os = "windows")
+    )
+))]
 pub mod notify;
 #[cfg(feature = "process")]
 pub mod process;
