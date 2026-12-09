@@ -279,9 +279,14 @@ fn http(port: u16, credentials: Option<(&str, &str)>) -> NetProxy {
 
 /// A view whose profile 0 goes through `proxy`, with `tls`.
 fn view(proxy: NetProxy, tls: Tls) -> NetView {
+    let profile = NetProfileView {
+        tls,
+        proxy,
+        ..Default::default()
+    };
+
     let mut view = NetView::default();
-    view.profiles
-        .insert(NetProfile::default(), NetProfileView { tls, proxy });
+    view.profiles.insert(NetProfile::default(), profile);
     view
 }
 

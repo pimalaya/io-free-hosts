@@ -837,6 +837,52 @@ fn a_read_asking_a_timeout_keeps_it_under_the_read_deadline() {
 }
 
 #[test]
+fn a_profile_read_deadline_replaces_the_view_one_for_its_streams() {
+    let own = NetProfileView {
+        read_timeout: Some(NET_DEADLINE),
+        ..Default::default()
+    };
+
+    let mut view = NetView {
+        read_timeout: Some(Duration::from_secs(60)),
+        ..NetView::default()
+    };
+
+    view.profiles.insert(NetProfile(1), own);
+
+    let mut host = host_of(view);
+    let (kept, mut kept_peer) = plain_pair(&mut host);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = NetEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: listener.local_addr().unwrap().port(),
+    };
+    let replaced = host.connect(endpoint, NetProfile(1)).unwrap();
+    let (replaced_peer, _) = listener.accept().unwrap();
+
+    let writer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        kept_peer.write_all(b"late\r\n").unwrap();
+        kept_peer
+    });
+
+    let ((read, elapsed, line), _) = within(move || {
+        let start = Instant::now();
+        let read = host.read(replaced, &mut [0u8; 8], None);
+        let elapsed = start.elapsed();
+        let line = read_line(&mut host, kept);
+        drop(replaced_peer);
+        (read, elapsed, line)
+    });
+
+    assert!(matches!(read, Err(NetError::TimedOut)), "{read:?}");
+    assert!(elapsed >= NET_DEADLINE, "answered after {elapsed:?}");
+    assert_eq!(line, "late\r\n");
+    drop(writer.join().unwrap());
+}
+
+#[test]
 fn a_zero_timeout_read_waits_for_none_under_the_read_deadline() {
     let mut host = host_of(NetView {
         read_timeout: Some(NET_DEADLINE),

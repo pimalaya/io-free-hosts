@@ -37,8 +37,8 @@ impl NetHostStd<'_> {
         endpoint: NetEndpoint,
         profile: NetProfile,
     ) -> Result<Handle, NetError> {
+        let timeout = self.deadlines(profile).connect.map(socket_timeout);
         let settings = settings(&mut self.profiles, profile)?;
-        let timeout = self.view.connect_timeout.map(socket_timeout);
         let connect_failed = |err: io::Error| match timeout {
             Some(_) if is_timeout(&err) => NetError::TimedOut,
             _ => NetError::failed(err),

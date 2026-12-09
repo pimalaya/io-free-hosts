@@ -3,7 +3,7 @@
 //! [`NetView`], the network settings an application projects its
 //! configuration onto: what the net modules of every runtime are built
 //! from. Each [`NetProfile`] names its TLS and its proxy
-//! ([`crate::net::proxy`]); the deadlines hold for every profile.
+//! ([`crate::net::proxy`]) and may replace the view's deadlines.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -17,7 +17,8 @@ use crate::{
 /// The network settings of an application.
 ///
 /// The default holds profile 0 alone, with the default TLS and the system's
-/// proxy, and no deadline.
+/// proxy, and no deadline. The deadlines hold for every profile setting
+/// none of its own.
 #[derive(Clone, Debug)]
 pub struct NetView {
     /// The settings of each profile: a connection naming another fails.
@@ -56,10 +57,20 @@ impl AsRef<NetView> for NetView {
 }
 
 /// The settings of one profile.
+///
+/// Each timeout set replaces the view's for the streams opened with this
+/// profile; one left `None` takes the view's, so a profile cannot wait for
+/// ever under a view's timeout.
 #[derive(Clone, Debug, Default)]
 pub struct NetProfileView {
     /// How its streams are secured.
     pub tls: Tls,
     /// How its connections reach their endpoint.
     pub proxy: NetProxy,
+    /// The connect timeout of its streams, `None` taking the view's.
+    pub connect_timeout: Option<Duration>,
+    /// The read timeout of its streams, `None` taking the view's.
+    pub read_timeout: Option<Duration>,
+    /// The write timeout of its streams, `None` taking the view's.
+    pub write_timeout: Option<Duration>,
 }

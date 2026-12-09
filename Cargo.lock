@@ -1986,3 +1986,7 @@ dependencies = [
  "syn 3.0.10",
  "winnow",
 ]
+
+[[patch.unused]]
+name = "io-oauth"
+version = "0.8.0"

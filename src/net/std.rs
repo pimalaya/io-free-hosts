@@ -106,9 +106,10 @@ impl<'a> NetHostStd<'a> {
 
     /// Reads into `spare`, deciphering when the stream is secured.
     ///
-    /// Each socket read waits `timeout` at most, else the view's read
-    /// timeout. A zero timeout never blocks: it takes what a TLS session or
-    /// the socket already holds, else answers [`NetError::TimedOut`].
+    /// Each socket read waits `timeout` at most, else the read timeout of
+    /// the stream's profile. A zero timeout never blocks: it takes what a
+    /// TLS session or the socket already holds, else answers
+    /// [`NetError::TimedOut`].
     pub fn read(
         &mut self,
         handle: Handle,
@@ -116,9 +117,10 @@ impl<'a> NetHostStd<'a> {
         timeout: Option<Duration>,
     ) -> Result<usize, NetError> {
         let i = self.index(handle)?;
+        let deadlines = self.deadlines(self.streams[i].profile);
         let transport = &mut self.streams[i].transport;
-        let timeout = timeout.or(self.view.read_timeout.map(socket_timeout));
-        let write_timeout = self.view.write_timeout;
+        let timeout = timeout.or(deadlines.read.map(socket_timeout));
+        let write_timeout = deadlines.write;
 
         let read = match timeout {
             Some(Duration::ZERO) => transport.read_now(spare),
@@ -138,8 +140,8 @@ impl<'a> NetHostStd<'a> {
     /// Writes `bytes` whole, ciphering when the stream is secured.
     pub fn write(&mut self, handle: Handle, bytes: &[u8]) -> Result<(), NetError> {
         let i = self.index(handle)?;
+        let timeout = self.deadlines(self.streams[i].profile).write;
         let transport = &mut self.streams[i].transport;
-        let timeout = self.view.write_timeout;
 
         match transport.write(bytes, NetSocketWait::within(timeout)) {
             Ok(()) => Ok(()),
@@ -175,6 +177,19 @@ impl<'a> NetHostStd<'a> {
         let i = self.streams.iter().position(|s| s.handle == handle);
         let unknown = || io::Error::new(io::ErrorKind::NotFound, "Unknown stream");
         i.ok_or_else(|| NetError::failed(unknown()))
+    }
+
+    /// The deadlines of the streams of `profile`: each its own, else the
+    /// view's.
+    fn deadlines(&self, profile: NetProfile) -> NetDeadlines {
+        let view = self.view;
+        let own = view.profiles.get(&profile);
+
+        NetDeadlines {
+            connect: own.and_then(|p| p.connect_timeout).or(view.connect_timeout),
+            read: own.and_then(|p| p.read_timeout).or(view.read_timeout),
+            write: own.and_then(|p| p.write_timeout).or(view.write_timeout),
+        }
     }
 }
 
@@ -296,6 +311,14 @@ struct NetSettings<'a> {
     tls: &'a Tls,
     #[cfg(any(feature = "rustls-aws", feature = "rustls-ring"))]
     rustls: BTreeMap<Vec<String>, Arc<rustls::ClientConfig>>,
+}
+
+/// The connect, read and write timeouts of the streams of one profile.
+#[derive(Clone, Copy, Debug)]
+struct NetDeadlines {
+    connect: Option<Duration>,
+    read: Option<Duration>,
+    write: Option<Duration>,
 }
 
 /// A stream: its transport, the host it connected to (none for a stream
